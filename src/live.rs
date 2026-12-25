@@ -53,8 +53,9 @@ pub struct Live {
     pub tasks: Vec<Task>,
     /// Link targets: (byte range of the visible link text, url) for ⌘-click.
     pub links: Vec<(Range<usize>, String)>,
-    /// Offsets on the last line of each filled code block or callout. The editor reserves
-    /// [`BLOCK_GAP`] below each, or the fill's outset would cover the top of the next line.
+    /// Offsets on the lines just above and on the last line of each filled code block or
+    /// callout, sorted and deduplicated. The editor reserves [`BLOCK_GAP`] below each, or the
+    /// fill's outset would crowd or cover the neighbouring line.
     pub gaps: Vec<usize>,
 }
 
@@ -152,7 +153,7 @@ const LANG_LABEL_SIZE: f32 = 11.0;
 /// Room around code blocks, callouts and quotes, drawn outside the text so it doesn't shift.
 pub const BLOCK_PAD_X: f32 = 14.0;
 const BLOCK_PAD_Y: f32 = 6.0;
-pub const BLOCK_GAP: f32 = 2.0 * BLOCK_PAD_Y;
+pub const BLOCK_GAP: f32 = 2.0 * BLOCK_PAD_Y + 8.0;
 const QUOTE_BAR: f32 = 3.0;
 const LINK_TEXT_CAP: usize = 1024;
 const URL_CAP: usize = 2048;
@@ -753,6 +754,13 @@ impl Projector<'_> {
         LineFill::new(start, end).bg(self.f.surface0.alpha(0.45)).radius(8.0).outset(BLOCK_PAD_X, BLOCK_PAD_Y)
     }
 
+    fn gap_around(&mut self, start: usize, end: usize) {
+        if start > 0 {
+            self.out.gaps.push(start - 1);
+        }
+        self.out.gaps.push(end);
+    }
+
     fn run(&mut self) {
         let b = self.b;
         let len = b.len();
@@ -767,6 +775,8 @@ impl Projector<'_> {
             pos = self.line(pos, le, next);
         }
         self.close_quote();
+        self.out.gaps.sort_unstable();
+        self.out.gaps.dedup();
     }
 
     fn front_matter(&mut self) -> usize {
@@ -782,7 +792,7 @@ impl Projector<'_> {
         if let Some((s, e, tint)) = self.quote.take() {
             let fill = match tint {
                 Some(c) => {
-                    self.out.gaps.push(e);
+                    self.gap_around(s, e);
                     LineFill::new(s, e).bg(c.alpha(0.12)).radius(8.0).outset(BLOCK_PAD_X, BLOCK_PAD_Y)
                 }
                 None => LineFill::new(s, e).left_bar(QUOTE_BAR, self.f.overlay0).outset(BLOCK_PAD_X, 2.0),
@@ -904,7 +914,7 @@ impl Projector<'_> {
             }
         }
         self.out.fills.push(self.code_fill(ls, block_end));
-        self.out.gaps.push(block_end);
+        self.gap_around(ls, block_end);
         Some(close.map_or(b.len(), |c| next_line_start(b, c.2)))
     }
 
@@ -1740,12 +1750,21 @@ mod tests {
     }
 
     #[test]
-    fn filled_blocks_reserve_a_gap_after_their_last_line() {
-        let src = "> [!NOTE]\n> body\n\n> plain quote\n\n```\ncode\n```\nafter";
+    fn filled_blocks_reserve_a_gap_above_and_below() {
+        let src = "> [!NOTE]\n> body\n\n> plain quote\n```\ncode\n```\nafter";
         let l = proj(src, src.len());
         let note_end = src.find("body").unwrap() + 4;
+        let above_fence = src.find("```").unwrap() - 1;
         let fence_end = src.rfind("```").unwrap() + 3;
-        assert_eq!(l.gaps, vec![note_end, fence_end]);
+        assert_eq!(l.gaps, vec![note_end, above_fence, fence_end]);
+    }
+
+    #[test]
+    fn adjacent_filled_blocks_share_one_gap() {
+        let src = "```\na\n```\n```\nb\n```";
+        let l = proj(src, src.len());
+        let first_end = src.find("```\n```").unwrap() + 3;
+        assert_eq!(l.gaps, vec![first_end, src.len()]);
     }
 
     #[test]
