@@ -1,0 +1,70 @@
+//! Named states for headless snapshots (`--scene NAME --snap out.png`). They never touch disk.
+
+use crate::app::{App, Mode, Overlay};
+use crate::store;
+
+const DOCKER: &str = "# Docker\n\nRun a container:\n\n```sh\ndocker run --rm -it -p 8080:80 nginx\n```\n\n- [x] Install Docker\n- [ ] Learn compose\n";
+const SHELL: &str = "# Shell Commands\n\n| Command | Does |\n| --- | --- |\n| `ls -la` | list files |\n| `grep -rn` | search |\n";
+const IDEAS: &str = "## Weekend ideas\n\n1. Hike the ridge trail\n2. Try the **new** ramen place\n3. Finish *the book*\n";
+
+fn seed(s: &mut App) {
+    s.load_demo(vec![
+        ("welcome", store::WELCOME),
+        ("docker", DOCKER),
+        ("shell", SHELL),
+        ("ideas", IDEAS),
+    ]);
+}
+
+fn typed(s: &mut App, body: &str) {
+    s.editor.replace_text(body.to_owned());
+    s.editor.focused = true;
+    s.editor.set_caret(body.len());
+    s.rev += 1;
+    s.refresh_slash();
+}
+
+type Scene = (&'static str, fn(&mut App));
+
+pub const SCENES: &[Scene] = &[
+    ("welcome", |s| seed(s)),
+    ("empty", |s| {
+        seed(s);
+        s.load_demo(vec![("empty", "")]);
+    }),
+    ("slash", |s| {
+        seed(s);
+        typed(s, "# Goals\n\nShip the notes app this week.\n\n/");
+    }),
+    ("slash-table", |s| {
+        seed(s);
+        typed(s, "# Goals\n\n/ta");
+    }),
+    ("slash-diagram", |s| {
+        seed(s);
+        typed(s, "# Plan\n\n/flow");
+    }),
+    ("source", |s| {
+        seed(s);
+        s.mode = Mode::Source;
+    }),
+    ("read", |s| {
+        seed(s);
+        s.mode = Mode::Read;
+    }),
+    ("palette", |s| {
+        seed(s);
+        s.overlay = Overlay::Palette;
+        s.query.focused = true;
+    }),
+    ("browse", |s| {
+        seed(s);
+        s.settings.pinned.push("docker".into());
+        s.overlay = Overlay::Browse;
+        s.query.focused = true;
+    }),
+    ("floating", |s| {
+        seed(s);
+        s.settings.floating = true;
+    }),
+];

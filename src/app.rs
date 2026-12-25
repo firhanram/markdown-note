@@ -1,0 +1,721 @@
+//! App state and every action the UI and shortcuts can run.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rune::{TextEdit, Tx, WakeKey, Waker, WindowHandle};
+
+use crate::highlight::{self, Decorations};
+use crate::live::{self, Live};
+use crate::rules::{self, Edit};
+use crate::slash::{self, Trigger};
+use crate::store::{self, Note, Settings, Store};
+use crate::theme;
+
+const SAVE_WAKE: WakeKey = WakeKey::new(1);
+const TOAST_WAKE: WakeKey = WakeKey::new(2);
+const SAVE_DELAY: f64 = 0.4;
+const TOAST_SECS: f64 = 1.6;
+
+/// `CanJoinAllSpaces | FullScreenAuxiliary`: a floating note follows you across Spaces and
+/// sits over full-screen apps.
+const FLOAT_COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 8);
+
+thread_local! {
+    static WINDOW: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+    static FLOATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Remembers the native window (it may be recreated) and re-applies the floating level to it.
+pub fn attach_window(handle: &WindowHandle) {
+    WINDOW.with(|w| *w.borrow_mut() = Some(handle.clone()));
+    apply_floating(FLOATING.with(std::cell::Cell::get));
+}
+
+fn apply_floating(on: bool) {
+    FLOATING.with(|f| f.set(on));
+    WINDOW.with(|w| {
+        if let Some(h) = w.borrow().as_ref() {
+            h.set_always_on_top(on);
+            h.set_collection_behavior(on.then_some(FLOAT_COLLECTION_BEHAVIOR));
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Formatted as you type: Markdown markers hidden, blocks rendered in place.
+    Live,
+    /// The raw Markdown, syntax highlighted.
+    Source,
+    /// Rendered, read-only.
+    Read,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Live, Mode::Source, Mode::Read];
+
+    pub fn parse(s: &str) -> Mode {
+        match s {
+            "source" => Mode::Source,
+            "read" | "preview" => Mode::Read,
+            _ => Mode::Live,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Live => "live",
+            Mode::Source => "source",
+            Mode::Read => "read",
+        }
+    }
+
+    pub fn next(self) -> Mode {
+        match self {
+            Mode::Live => Mode::Source,
+            Mode::Source => Mode::Read,
+            Mode::Read => Mode::Live,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Live => "Live",
+            Mode::Source => "Source",
+            Mode::Read => "Read",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    None,
+    Palette,
+    Browse,
+}
+
+pub struct NoteEntry {
+    pub id: String,
+    pub body: String,
+    pub modified: SystemTime,
+    pub opened: u64,
+    /// Whether a file exists for it (an empty new note stays in memory until typed into).
+    pub on_disk: bool,
+}
+
+pub struct SlashMenu {
+    pub trigger: Trigger,
+    pub selected: usize,
+}
+
+/// The projection with the revision, selection and theme it was made for.
+type LiveCache = (u64, (usize, usize), bool, Rc<Live>);
+
+pub struct App {
+    pub store: Option<Store>,
+    pub loaded: bool,
+    /// Headless scenes seed their own notes and ignore disk.
+    pub demo: bool,
+    pub notes: Vec<NoteEntry>,
+    pub current: usize,
+    pub editor: TextEdit,
+    pub rev: u64,
+    pub dirty: bool,
+    pub settings: Settings,
+    pub mode: Mode,
+    pub slash: Option<SlashMenu>,
+    slash_dismissed: Option<usize>,
+    pub overlay: Overlay,
+    pub query: TextEdit,
+    pub picked: usize,
+    pub toast: Option<String>,
+    deco: RefCell<Option<(u64, bool, Rc<Decorations>)>>,
+    live: RefCell<Option<LiveCache>>,
+    last_caret: usize,
+    math: rune_kit::math::Client,
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl App {
+    pub fn init() -> App {
+        let mut editor = TextEdit::new("");
+        editor.focused = true;
+        App {
+            store: None,
+            loaded: false,
+            demo: false,
+            notes: vec![NoteEntry {
+                id: store::new_id(),
+                body: String::new(),
+                modified: SystemTime::now(),
+                opened: now_unix(),
+                on_disk: false,
+            }],
+            current: 0,
+            editor,
+            rev: 0,
+            dirty: false,
+            settings: Settings { mode: "live".into(), ..Settings::default() },
+            mode: Mode::Live,
+            slash: None,
+            slash_dismissed: None,
+            overlay: Overlay::None,
+            query: TextEdit::new(""),
+            picked: 0,
+            toast: None,
+            deco: RefCell::new(None),
+            live: RefCell::new(None),
+            last_caret: 0,
+            math: rune_kit::math::Client::default(),
+        }
+    }
+
+    pub fn setup(&mut self, waker: Waker) {
+        self.math.set_waker(waker.clone());
+        if self.store.is_none() {
+            self.store = Some(if self.demo {
+                Store::memory(Vec::new(), Settings::default())
+            } else {
+                Store::start(waker)
+            });
+        }
+    }
+
+    /// Lands the notes loaded from disk. Returns true when anything visible changed.
+    pub fn poll_store(&mut self) -> bool {
+        let Some(loaded) = self.store.as_ref().and_then(Store::take_loaded) else { return false };
+        if self.demo || self.loaded {
+            return false;
+        }
+        self.loaded = true;
+        let typed = std::mem::take(&mut self.editor.text);
+        let mut notes: Vec<NoteEntry> = loaded
+            .notes
+            .into_iter()
+            .map(|n: Note| NoteEntry { opened: 0, on_disk: true, id: n.id, body: n.body, modified: n.modified })
+            .collect();
+        for (id, at) in &loaded.settings.opened {
+            if let Some(n) = notes.iter_mut().find(|n| &n.id == id) {
+                n.opened = *at;
+            }
+        }
+        self.settings = loaded.settings;
+        self.mode = Mode::parse(&self.settings.mode);
+        apply_floating(self.settings.floating);
+        let last = self.settings.last_note.clone();
+        self.notes = notes;
+        let index = last
+            .and_then(|id| self.notes.iter().position(|n| n.id == id))
+            .or_else(|| (0..self.notes.len()).max_by_key(|&i| (self.notes[i].opened, self.notes[i].modified)));
+        match index {
+            Some(i) => self.open_index(i),
+            None => self.push_new(),
+        }
+        if !typed.trim().is_empty() {
+            self.push_new();
+            self.editor.replace_text(typed);
+            self.edited_now();
+        }
+        true
+    }
+
+    pub fn load_demo(&mut self, notes: Vec<(&str, &str)>) {
+        self.demo = true;
+        self.loaded = true;
+        let now = now_unix();
+        self.notes = notes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, body))| NoteEntry {
+                id: id.into(),
+                body: body.into(),
+                modified: SystemTime::now() - Duration::from_secs(i as u64 * 86_400 * 9),
+                opened: now.saturating_sub(i as u64 * 86_400 * 9),
+                on_disk: true,
+            })
+            .collect();
+        self.open_index(0);
+    }
+
+    pub fn current_note(&self) -> &NoteEntry {
+        &self.notes[self.current]
+    }
+
+    pub fn title(&self) -> String {
+        store::title_of(&self.editor.text)
+    }
+
+    pub fn decorations(&self, dark: bool) -> Rc<Decorations> {
+        let mut cache = self.deco.borrow_mut();
+        if let Some((rev, d, deco)) = cache.as_ref()
+            && *rev == self.rev
+            && *d == dark
+        {
+            return deco.clone();
+        }
+        let deco = Rc::new(highlight::decorate(&self.editor.text, theme::flavor(dark)));
+        *cache = Some((self.rev, dark, deco.clone()));
+        deco
+    }
+
+    pub fn live(&self, dark: bool) -> Rc<Live> {
+        let sel = self.editor.range();
+        let mut cache = self.live.borrow_mut();
+        if let Some((rev, at, d, live)) = cache.as_ref()
+            && *rev == self.rev
+            && *at == sel
+            && *d == dark
+        {
+            return live.clone();
+        }
+        let live = Rc::new(live::project(&self.editor.text, sel, theme::flavor(dark)));
+        *cache = Some((self.rev, sel, dark, live.clone()));
+        live
+    }
+
+    // ---- live editing --------------------------------------------------------------------
+
+    pub fn apply_edit(&mut self, edit: Edit, tx: &mut Tx) {
+        self.editor.undo_group(|e| {
+            e.set_selection(edit.replace.start, edit.replace.end);
+            e.insert(&edit.text);
+            e.set_selection(edit.selection.0, edit.selection.1);
+        });
+        self.edited(tx);
+    }
+
+    /// The latest projection, whatever theme it was made for (task and link ranges don't depend on it).
+    pub fn live_now(&self) -> Rc<Live> {
+        let dark = self.live.borrow().as_ref().is_none_or(|c| c.2);
+        self.live(dark)
+    }
+
+    /// Keeps a collapsed caret out of hidden block prefixes so typing lands in the content.
+    /// After a caret move (`moved`), stepping left out of a line's content goes on to the end of
+    /// the line above instead.
+    pub fn snap_caret(&mut self, moved: bool) {
+        let (a, b) = self.editor.range();
+        let last = std::mem::replace(&mut self.last_caret, b);
+        if self.mode != Mode::Live || a != b {
+            return;
+        }
+        let to = live::snap_caret(&self.editor.text, a);
+        if to == a {
+            return;
+        }
+        let line_start = self.editor.text[..a].rfind('\n').map_or(0, |i| i + 1);
+        let to = if moved && last == to && line_start > 0 { line_start - 1 } else { to };
+        self.editor.set_caret(to);
+        self.last_caret = to;
+    }
+
+    pub fn toggle_task_at(&mut self, bracket: usize, tx: &mut Tx) {
+        let Some(edit) = rules::toggle_task(&self.editor.text, bracket) else { return };
+        let (a, b) = self.editor.range();
+        self.apply_edit(Edit { selection: (a, b), ..edit }, tx);
+    }
+
+    pub fn toggle_inline(&mut self, marker: &str, tx: &mut Tx) {
+        if self.mode == Mode::Read {
+            return;
+        }
+        let edit = rules::toggle_inline(&self.editor.text, self.editor.range(), marker);
+        self.apply_edit(edit, tx);
+    }
+
+    /// Moves the caret into a rendered block so its source opens for editing.
+    pub fn enter_block(&mut self, at: usize, tx: &mut Tx) {
+        self.slash = None;
+        self.editor.set_caret(at.min(self.editor.text.len()));
+        self.editor.focused = true;
+        tx.focus("editor", false);
+    }
+
+    // ---- editing & saving --------------------------------------------------------------
+
+    pub fn edited(&mut self, tx: &mut Tx) {
+        self.edited_now();
+        self.snap_caret(false);
+        self.schedule_save(tx);
+        self.refresh_slash();
+    }
+
+    pub fn schedule_save(&mut self, tx: &mut Tx) {
+        let due = tx.clock() + SAVE_DELAY;
+        tx.wake_at_key(SAVE_WAKE, due);
+    }
+
+    fn edited_now(&mut self) {
+        self.rev += 1;
+        self.dirty = true;
+        let note = &mut self.notes[self.current];
+        note.modified = SystemTime::now();
+    }
+
+    pub fn save_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let body = self.editor.text.clone();
+        let note = &mut self.notes[self.current];
+        if body.trim().is_empty() && !note.on_disk {
+            note.body = body;
+            return;
+        }
+        note.on_disk = true;
+        if let Some(store) = &self.store {
+            store.save(&note.id, &body);
+        }
+        note.body = body;
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.mode = self.mode.as_str().into();
+        self.settings.last_note = Some(self.notes[self.current].id.clone());
+        self.settings.opened = self.notes.iter().filter(|n| n.opened > 0).map(|n| (n.id.clone(), n.opened)).collect();
+        if let Some(store) = &self.store {
+            store.save_settings(&self.settings);
+        }
+    }
+
+    pub fn quit_flush(&mut self) {
+        self.save_now();
+        self.save_settings();
+        if let Some(store) = &self.store {
+            store.flush();
+        }
+    }
+
+    /// Leaves the current note, dropping it when it is empty and was never saved.
+    fn leave_current(&mut self) {
+        self.save_now();
+        let note = &self.notes[self.current];
+        if note.body.trim().is_empty() && self.notes.len() > 1 {
+            let id = note.id.clone();
+            if note.on_disk
+                && let Some(store) = &self.store
+            {
+                store.delete(&id);
+            }
+            self.notes.remove(self.current);
+            self.current = self.current.min(self.notes.len() - 1);
+        }
+    }
+
+    fn open_index(&mut self, index: usize) {
+        self.current = index;
+        let note = &mut self.notes[index];
+        note.opened = now_unix();
+        let mut editor = TextEdit::new(note.body.clone());
+        editor.focused = true;
+        editor.set_caret(note.body.len());
+        self.last_caret = note.body.len();
+        self.editor = editor;
+        self.rev += 1;
+        self.dirty = false;
+        self.slash = None;
+        self.slash_dismissed = None;
+    }
+
+    fn push_new(&mut self) {
+        self.notes.push(NoteEntry {
+            id: store::new_id(),
+            body: String::new(),
+            modified: SystemTime::now(),
+            opened: now_unix(),
+            on_disk: false,
+        });
+        let i = self.notes.len() - 1;
+        self.open_index(i);
+    }
+
+    pub fn open_note(&mut self, id: &str, tx: &mut Tx) {
+        let current_id = self.notes[self.current].id.clone();
+        if current_id != id {
+            self.leave_current();
+            if let Some(i) = self.notes.iter().position(|n| n.id == id) {
+                self.open_index(i);
+            }
+            self.save_settings();
+        }
+        self.close_overlay(tx);
+    }
+
+    pub fn new_note(&mut self, tx: &mut Tx) {
+        if !self.editor.text.trim().is_empty() || self.notes[self.current].on_disk {
+            self.leave_current();
+            self.push_new();
+            self.save_settings();
+        }
+        self.close_overlay(tx);
+        tx.set_title("Untitled");
+    }
+
+    pub fn duplicate_note(&mut self, tx: &mut Tx) {
+        let body = self.editor.text.clone();
+        if body.trim().is_empty() {
+            return self.close_overlay(tx);
+        }
+        self.leave_current();
+        self.push_new();
+        self.editor.replace_text(body);
+        self.edited_now();
+        self.save_now();
+        self.save_settings();
+        self.close_overlay(tx);
+        self.show_toast("Duplicated note", tx);
+    }
+
+    pub fn delete_note(&mut self, id: &str, tx: &mut Tx) {
+        let Some(i) = self.notes.iter().position(|n| n.id == id) else { return };
+        let was_current = i == self.current;
+        if was_current {
+            self.dirty = false;
+        }
+        let note = self.notes.remove(i);
+        if note.on_disk
+            && let Some(store) = &self.store
+        {
+            store.delete(&note.id);
+        }
+        self.settings.pinned.retain(|p| p != &note.id);
+        if self.notes.is_empty() {
+            self.current = 0;
+            self.push_new();
+        } else if was_current {
+            let next = (0..self.notes.len()).max_by_key(|&j| self.notes[j].opened).unwrap_or(0);
+            self.open_index(next);
+        } else if i < self.current {
+            self.current -= 1;
+        }
+        self.save_settings();
+        self.picked = self.picked.min(self.notes.len().saturating_sub(1));
+        if self.overlay == Overlay::None {
+            tx.focus("editor", false);
+        }
+        self.show_toast("Moved note to trash", tx);
+    }
+
+    pub fn toggle_pin(&mut self, id: &str) {
+        if let Some(i) = self.settings.pinned.iter().position(|p| p == id) {
+            self.settings.pinned.remove(i);
+        } else {
+            self.settings.pinned.push(id.to_owned());
+        }
+        self.save_settings();
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.settings.pinned.iter().any(|p| p == id)
+    }
+
+    pub fn toggle_floating(&mut self, tx: &mut Tx) {
+        self.settings.floating = !self.settings.floating;
+        apply_floating(self.settings.floating);
+        self.save_settings();
+        let msg = if self.settings.floating { "Floating on top" } else { "Floating off" };
+        self.close_overlay(tx);
+        self.show_toast(msg, tx);
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
+        self.mode = mode;
+        self.snap_caret(false);
+        self.slash = None;
+        self.save_settings();
+        self.close_overlay(tx);
+    }
+
+    #[cfg(test)]
+    pub fn set_mode_quiet(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    pub fn copy_markdown(&mut self, tx: &mut Tx) {
+        tx.copy(self.editor.text.clone());
+        self.close_overlay(tx);
+        self.show_toast("Copied Markdown", tx);
+    }
+
+    pub fn reveal(&mut self, tx: &mut Tx) {
+        self.save_now();
+        let note = &self.notes[self.current];
+        if let Some(store) = &self.store {
+            let path = if note.on_disk { store.path_of(&note.id) } else { store::notes_dir() };
+            tx.reveal_path(path).ok();
+        }
+        self.close_overlay(tx);
+    }
+
+    /// Toggles a GFM task box the preview reported at `offset` (the `[` byte).
+    pub fn set_task(&mut self, offset: usize, checked: bool) {
+        let text = &self.editor.text;
+        if text.as_bytes().get(offset) != Some(&b'[') || offset + 2 >= text.len() {
+            return;
+        }
+        let mark = if checked { "x" } else { " " };
+        if text.as_bytes()[offset + 1] == mark.as_bytes()[0] {
+            return;
+        }
+        let caret = self.editor.range();
+        self.editor.undo_group(|e| {
+            e.set_selection(offset + 1, offset + 2);
+            e.insert(mark);
+            e.set_selection(caret.0, caret.1);
+        });
+        self.edited_now();
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.editor.text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+    }
+
+    pub fn show_toast(&mut self, msg: &str, tx: &mut Tx) {
+        self.toast = Some(msg.to_owned());
+        tx.wake_after_key(TOAST_WAKE, Duration::from_secs_f64(TOAST_SECS));
+    }
+
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = self.poll_store() | self.math.changed();
+        if self.dirty {
+            self.save_now();
+        }
+        if self.toast.is_some() {
+            self.toast = None;
+            changed = true;
+        }
+        let _ = tx;
+        changed
+    }
+
+    // ---- slash menu ---------------------------------------------------------------------
+
+    pub fn refresh_slash(&mut self) {
+        let (a, b) = self.editor.range();
+        let trig = (a == b && self.mode != Mode::Read).then(|| slash::trigger(&self.editor.text, b)).flatten();
+        let Some(trigger) = trig else {
+            self.slash = None;
+            self.slash_dismissed = None;
+            return;
+        };
+        if self.slash_dismissed == Some(trigger.start) {
+            self.slash = None;
+            return;
+        }
+        let count = slash::filter(&trigger.query).len();
+        if count == 0 {
+            self.slash = None;
+            return;
+        }
+        let selected = match &self.slash {
+            Some(m) if m.trigger.start == trigger.start && m.trigger.query == trigger.query => m.selected.min(count - 1),
+            _ => 0,
+        };
+        self.slash = Some(SlashMenu { trigger, selected });
+    }
+
+    pub fn slash_matches(&self) -> Vec<&'static slash::Command> {
+        self.slash.as_ref().map(|m| slash::filter(&m.trigger.query)).unwrap_or_default()
+    }
+
+    pub fn slash_move(&mut self, delta: isize) {
+        let n = self.slash_matches().len();
+        if let Some(m) = &mut self.slash
+            && n > 0
+        {
+            m.selected = (m.selected as isize + delta).rem_euclid(n as isize) as usize;
+        }
+    }
+
+    pub fn slash_dismiss(&mut self) {
+        if let Some(m) = self.slash.take() {
+            self.slash_dismissed = Some(m.trigger.start);
+        }
+    }
+
+    pub fn slash_apply(&mut self, index: usize, tx: &mut Tx) {
+        let Some(menu) = self.slash.take() else { return };
+        let matches = slash::filter(&menu.trigger.query);
+        let Some(cmd) = matches.get(index) else { return };
+        let ins = slash::expand(cmd, &self.editor.text, &menu.trigger);
+        self.editor.undo_group(|e| {
+            e.set_selection(ins.replace.start, ins.replace.end);
+            e.insert(&ins.text);
+            e.set_caret(ins.caret);
+        });
+        self.edited(tx);
+        self.slash = None;
+        tx.focus("editor", false);
+    }
+
+    /// Opens the block menu at the caret, as typing `/` would.
+    pub fn insert_block(&mut self, tx: &mut Tx) {
+        self.close_overlay(tx);
+        if self.mode == Mode::Read {
+            self.mode = Mode::Live;
+        }
+        let (a, b) = self.editor.range();
+        let text = &self.editor.text;
+        let at_break = a == 0 || text[..a].ends_with(['\n', ' ', '\t']);
+        let ins = if at_break { "/" } else { " /" };
+        self.editor.set_selection(a, b);
+        self.editor.insert(ins);
+        self.editor.focused = true;
+        self.edited(tx);
+        tx.focus("editor", false);
+    }
+
+    // ---- overlays -------------------------------------------------------------------------
+
+    pub fn open_overlay(&mut self, which: Overlay, tx: &mut Tx) {
+        if self.overlay == which {
+            return self.close_overlay(tx);
+        }
+        self.save_now();
+        self.slash = None;
+        self.overlay = which;
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.picked = match which {
+            Overlay::Browse => self.browse_list().iter().position(|&i| i == self.current).unwrap_or(0),
+            _ => 0,
+        };
+        tx.focus("overlay-query", false);
+    }
+
+    pub fn close_overlay(&mut self, tx: &mut Tx) {
+        if self.overlay != Overlay::None {
+            self.overlay = Overlay::None;
+            self.query.focused = false;
+        }
+        self.editor.focused = true;
+        tx.focus("editor", false);
+    }
+
+    /// Note indices for the browser: pinned first, then most recently opened, filtered by the query.
+    pub fn browse_list(&self) -> Vec<usize> {
+        let q = self.query.text.trim().to_lowercase();
+        let mut list: Vec<usize> = (0..self.notes.len())
+            .filter(|&i| {
+                let n = &self.notes[i];
+                let body = if i == self.current { &self.editor.text } else { &n.body };
+                (i == self.current || !body.trim().is_empty()) && (q.is_empty() || body.to_lowercase().contains(&q))
+            })
+            .collect();
+        list.sort_by_key(|&i| {
+            let n = &self.notes[i];
+            (!self.is_pinned(&n.id), i != self.current, std::cmp::Reverse((n.opened, n.modified)))
+        });
+        list
+    }
+
+    pub fn body_of(&self, index: usize) -> &str {
+        if index == self.current { &self.editor.text } else { &self.notes[index].body }
+    }
+}

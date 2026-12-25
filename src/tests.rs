@@ -1,0 +1,307 @@
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+use crate::app::{App, Mode, Overlay};
+use crate::{demo, ui};
+
+fn scene(name: &str) -> App {
+    let mut s = App::init();
+    let (_, f) = demo::SCENES.iter().find(|(n, _)| *n == name).expect("scene");
+    f(&mut s);
+    s
+}
+
+fn runtime(s: App) -> Runtime<App> {
+    let mut rt = Runtime::new(s, ui::view, (760.0, 560.0), Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    rt
+}
+
+fn step(rt: &mut Runtime<App>, t: &mut f64) {
+    *t += 1.0 / 60.0;
+    rt.frame(*t);
+}
+
+fn typ(rt: &mut Runtime<App>, t: &mut f64, s: &str) {
+    for c in s.chars() {
+        rt.key(KeyEvent { key: Key::Text(c.to_string()), mods: Mods::NONE });
+        step(rt, t);
+    }
+}
+
+fn press(rt: &mut Runtime<App>, t: &mut f64, key: Key) {
+    rt.key(KeyEvent { key, mods: Mods::NONE });
+    step(rt, t);
+}
+
+fn focused_empty_note() -> (Runtime<App>, f64) {
+    let mut rt = runtime(scene("empty"));
+    let mut t = 0.0;
+    rt.click("editor");
+    step(&mut rt, &mut t);
+    (rt, t)
+}
+
+#[test]
+fn typing_slash_opens_the_menu_and_enter_inserts_a_table() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "# Goals\n\n/");
+    assert!(rt.state.slash.is_some(), "menu opens on /");
+    assert!(rt.find("slash-menu").is_some(), "menu is drawn");
+    typ(&mut rt, &mut t, "tab");
+    assert_eq!(rt.state.slash_matches()[0].id, "table");
+    press(&mut rt, &mut t, Key::Enter);
+    let text = rt.state.editor.text.clone();
+    assert!(text.starts_with("# Goals\n\n| Column | Column | Column |\n| ------ |"), "{text:?}");
+    assert!(!text.contains("/tab"));
+    assert!(rt.state.slash.is_none());
+    assert!(rt.state.dirty);
+    assert!(text.as_bytes().get(rt.state.editor.range().0) == Some(&b' '), "caret lands in the first cell");
+}
+
+#[test]
+fn arrows_move_the_selection_and_escape_dismisses_until_retyped() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "/");
+    press(&mut rt, &mut t, Key::Down);
+    press(&mut rt, &mut t, Key::Down);
+    assert_eq!(rt.state.slash.as_ref().unwrap().selected, 2);
+    press(&mut rt, &mut t, Key::Escape);
+    assert!(rt.state.slash.is_none());
+    typ(&mut rt, &mut t, "h");
+    assert!(rt.state.slash.is_none(), "stays dismissed for the same /");
+    typ(&mut rt, &mut t, " /");
+    assert!(rt.state.slash.is_some(), "a new / opens it again");
+}
+
+#[test]
+fn slash_inside_a_word_or_code_fence_does_not_open() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "and/or");
+    assert!(rt.state.slash.is_none());
+    typ(&mut rt, &mut t, "\n```\n/");
+    assert!(rt.state.slash.is_none());
+}
+
+#[test]
+fn mermaid_block_inserts_a_fence() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "/flowchart");
+    press(&mut rt, &mut t, Key::Enter);
+    assert!(rt.state.editor.text.starts_with("```mermaid\nflowchart"), "{:?}", rt.state.editor.text);
+    assert!(rt.state.editor.text.trim_end().ends_with("```"));
+}
+
+#[test]
+fn preview_task_toggle_edits_the_source() {
+    let mut s = scene("welcome");
+    let at = s.editor.text.find("- [ ]").unwrap() + 2;
+    s.set_task(at, true);
+    assert_eq!(&s.editor.text[at..at + 3], "[x]");
+    s.set_task(at, false);
+    assert_eq!(&s.editor.text[at..at + 3], "[ ]");
+    s.set_mode_quiet(Mode::Read);
+    let rt = runtime(s);
+    assert!(rt.find("preview-md").is_some());
+}
+
+#[test]
+fn notes_new_switch_and_delete() {
+    let mut rt = runtime(scene("welcome"));
+    let mut t = 0.0;
+    let before = rt.state.notes.len();
+    rt.click("new-note");
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.notes.len(), before + 1);
+    assert!(rt.state.editor.text.is_empty());
+    rt.click("open-browse");
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.overlay, Overlay::Browse);
+    let docker = rt.state.notes.iter().position(|n| n.id == "docker").unwrap();
+    let row = rt.state.browse_list().iter().position(|&i| i == docker).unwrap();
+    rt.click(&format!("item-{row}"));
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.overlay, Overlay::None);
+    assert_eq!(rt.state.current_note().id, "docker");
+    assert_eq!(rt.state.notes.len(), before, "the empty new note was dropped on leaving it");
+    let id = rt.state.current_note().id.clone();
+    rt.update(move |s, tx| s.delete_note(&id, tx));
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.notes.len(), before - 1);
+    assert!(rt.state.notes.iter().all(|n| n.id != "docker"));
+}
+
+#[test]
+fn palette_filters_and_runs_actions() {
+    let mut rt = runtime(scene("palette"));
+    let mut t = 0.0;
+    rt.state.query.focused = true;
+    step(&mut rt, &mut t);
+    rt.click("overlay-query");
+    step(&mut rt, &mut t);
+    typ(&mut rt, &mut t, "source");
+    press(&mut rt, &mut t, Key::Enter);
+    assert_eq!(rt.state.mode, Mode::Source);
+    assert_eq!(rt.state.overlay, Overlay::None);
+}
+
+#[test]
+fn live_heading_hides_its_marker_as_you_type() {
+    let (mut rt, mut t) = focused_empty_note();
+    assert_eq!(rt.state.mode, Mode::Live);
+    typ(&mut rt, &mut t, "## Plan");
+    assert_eq!(rt.state.editor.text, "## Plan");
+    let live = rt.state.live(true);
+    assert!(live.conceal.iter().any(|r| r.start == 0 && r.end >= 3), "{:?}", live.conceal);
+}
+
+#[test]
+fn live_enter_continues_lists_and_exits_on_an_empty_item() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "- milk");
+    press(&mut rt, &mut t, Key::Enter);
+    typ(&mut rt, &mut t, "eggs");
+    assert_eq!(rt.state.editor.text, "- milk\n- eggs");
+    press(&mut rt, &mut t, Key::Enter);
+    press(&mut rt, &mut t, Key::Enter);
+    assert!(!rt.state.editor.text.ends_with("- "), "{:?}", rt.state.editor.text);
+}
+
+#[test]
+fn live_backspace_at_content_start_turns_a_heading_into_text() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "# Hi");
+    rt.update(|s, _| s.editor.set_caret(2));
+    step(&mut rt, &mut t);
+    press(&mut rt, &mut t, Key::Backspace);
+    assert_eq!(rt.state.editor.text, "Hi");
+}
+
+#[test]
+fn live_checkbox_toggle_keeps_the_caret() {
+    let mut s = scene("empty");
+    s.editor.replace_text("- [ ] call mum");
+    s.editor.set_caret(14);
+    let mut rt = runtime(s);
+    rt.update(|s, tx| s.toggle_task_at(2, tx));
+    rt.frame(0.1);
+    assert_eq!(rt.state.editor.text, "- [x] call mum");
+    assert_eq!(rt.state.editor.range(), (14, 14));
+    let live = rt.state.live(true);
+    assert!(live.tasks.first().is_some_and(|t| t.checked));
+}
+
+#[test]
+fn live_table_renders_as_a_widget_until_the_caret_enters_it() {
+    let mut s = scene("empty");
+    let doc = "# T\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nafter";
+    s.editor.replace_text(doc);
+    s.editor.set_caret(doc.len());
+    let mut rt = runtime(s);
+    rt.frame(0.1);
+    let key = rt.state.live(true).blocks.first().map(|b| b.key.clone()).expect("table block");
+    assert!(rt.find(&key).is_some(), "table widget drawn");
+    let start = doc.find('|').unwrap();
+    rt.update(move |s, tx| s.enter_block(start + 2, tx));
+    rt.frame(0.2);
+    assert!(rt.state.live(true).blocks.first().is_some_and(|b| b.editing));
+    assert!(rt.find(&key).is_none(), "source shown instead");
+}
+
+#[test]
+fn overlay_after_a_rendered_table_is_removed() {
+    let mut rt = runtime(scene("welcome"));
+    let mut t = 0.0;
+    rt.update(|s, tx| s.new_note(tx));
+    step(&mut rt, &mut t);
+    rt.update(|s, tx| s.open_overlay(Overlay::Palette, tx));
+    step(&mut rt, &mut t);
+    rt.update(|s, tx| s.close_overlay(tx));
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.overlay, Overlay::None);
+}
+
+fn live_doc(doc: &str, caret: usize) -> (Runtime<App>, f64) {
+    let mut s = scene("empty");
+    s.editor.replace_text(doc);
+    s.editor.set_caret(caret);
+    s.rev += 1;
+    let mut rt = runtime(s);
+    let mut t = 0.0;
+    rt.click("editor");
+    step(&mut rt, &mut t);
+    rt.update(move |s, _| s.editor.set_caret(caret));
+    step(&mut rt, &mut t);
+    (rt, t)
+}
+
+fn chord(rt: &mut Runtime<App>, t: &mut f64, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    step(rt, t);
+}
+
+#[test]
+fn backspace_after_a_crlf_table_opens_it_instead_of_deleting_it() {
+    let doc = "intro\r\n| a | b |\r\n| - | - |\r\n| 1 | 2 |\r\nafter";
+    let (mut rt, mut t) = live_doc(doc, doc.find("after").unwrap());
+    press(&mut rt, &mut t, Key::Backspace);
+    assert_eq!(rt.state.editor.text, doc);
+    let (mut rt, mut t) = live_doc(doc, doc.find('\r').unwrap());
+    press(&mut rt, &mut t, Key::Delete);
+    assert_eq!(rt.state.editor.text, doc);
+}
+
+#[test]
+fn backspace_after_a_hidden_closing_fence_keeps_the_fence() {
+    let doc = "intro\n```\ncode\n```\nafter";
+    let (mut rt, mut t) = live_doc(doc, doc.find("after").unwrap());
+    press(&mut rt, &mut t, Key::Backspace);
+    assert_eq!(rt.state.editor.text, doc);
+}
+
+#[test]
+fn tab_in_a_paragraph_keeps_focus() {
+    let (mut rt, mut t) = live_doc("para", 4);
+    press(&mut rt, &mut t, Key::Tab);
+    typ(&mut rt, &mut t, "Z");
+    assert!(rt.state.editor.focused);
+    assert_eq!(rt.state.editor.text, "paraZ");
+}
+
+#[test]
+fn cmd_backspace_clears_a_heading_but_keeps_it_a_heading() {
+    let (mut rt, mut t) = live_doc("## Title", 8);
+    chord(&mut rt, &mut t, Key::Backspace, Mods { cmd: true, ..Mods::NONE });
+    assert_eq!(rt.state.editor.text, "## ");
+    let (mut rt, mut t) = live_doc("- [ ] buy milk", 14);
+    chord(&mut rt, &mut t, Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    assert_eq!(rt.state.editor.text, "- [ ] buy ");
+}
+
+#[test]
+fn delete_at_a_line_end_joins_the_next_lines_text_not_its_marker() {
+    let (mut rt, mut t) = live_doc("first line\n## Title", 10);
+    press(&mut rt, &mut t, Key::Delete);
+    assert_eq!(rt.state.editor.text, "first lineTitle");
+}
+
+#[test]
+fn typing_after_a_deletion_never_lands_inside_a_hidden_prefix() {
+    let (mut rt, mut t) = live_doc("intro\n\n## Title", 6);
+    press(&mut rt, &mut t, Key::Delete);
+    typ(&mut rt, &mut t, "X");
+    assert_eq!(rt.state.editor.text, "intro\n## XTitle");
+}
+
+#[test]
+fn caret_at_a_callout_start_snaps_past_its_tag() {
+    let src = "> [!NOTE] Heads up";
+    assert_eq!(crate::live::snap_caret(src, 0), src.find("Heads").unwrap());
+}
+
+#[test]
+fn a_slash_block_typed_in_an_empty_list_item_replaces_the_bullet() {
+    let (mut rt, mut t) = focused_empty_note();
+    typ(&mut rt, &mut t, "- /h1");
+    press(&mut rt, &mut t, Key::Enter);
+    assert_eq!(rt.state.editor.text, "# ");
+}
