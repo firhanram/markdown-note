@@ -17,13 +17,13 @@ app="$work/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$root/target/release/markdown-note" "$app/Contents/MacOS/markdown-note"
 
-qlmanage -t -s 1024 -o "$work" "$root/assets/icon.svg" >/dev/null 2>&1
+swift "$root/scripts/render-icon.swift" "$root/assets/icon.svg" "$work/icon.png" 1024
 iconset="$work/AppIcon.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$work/icon.svg.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$size" "$size" "$work/icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
-  sips -z "$double" "$double" "$work/icon.svg.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$double" "$double" "$work/icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
