@@ -604,7 +604,7 @@ fn slash_preview(cmd: &slash::Command, f: &Flavor) -> El {
         .font(TextStyle { family: rune::Family::Mono, ..TextStyle::new(11.5, 420.0).lh(16.0) })
         .color(f.subtext1)
         .wrap();
-    let render_src = if snippet.trim().is_empty() { "*(nothing)*".to_owned() } else { snippet.clone() };
+    let render_src = cmd.preview();
     col()
         .key("slash-preview")
         .w(290.0)

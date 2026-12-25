@@ -437,6 +437,54 @@ pub fn expand(cmd: &Command, text: &str, trigger: &Trigger) -> Insertion {
     Insertion { replace: start..end, text: out, caret }
 }
 
+impl Command {
+    /// Sample text that stands in for `$0` in the preview, so empty snippets still render.
+    fn sample(&self) -> &'static str {
+        match self.id {
+            "h1" => "Heading 1",
+            "h2" => "Heading 2",
+            "h3" => "Heading 3",
+            "h4" => "Heading 4",
+            "quote" => "Simplicity is the ultimate sophistication.",
+            "note" => "Useful information readers should know.",
+            "tip" => "A helpful way to do things better.",
+            "important" => "Key information readers need.",
+            "warning" => "Urgent info that needs attention.",
+            "caution" => "Possible negative outcomes.",
+            "bold" => "Bold text",
+            "italic" => "Italic text",
+            "strike" => "Struck text",
+            "inline_code" => "code",
+            "bullet" => "List item",
+            "numbered" => "First step",
+            "task" => "Something to do",
+            "toggle" => "Click to expand",
+            "code" => "plain text",
+            "code_rust" => "fn main() {\n    println!(\"Hello\");\n}",
+            "code_js" => "console.log(\"Hello\");",
+            "code_ts" => "const greeting: string = \"Hello\";",
+            "code_python" => "print(\"Hello\")",
+            "code_shell" => "echo \"Hello\"",
+            "code_json" => "{ \"hello\": \"world\" }",
+            "table" => "Cell",
+            "math" => "E = mc^2",
+            "link" => "Link text",
+            "image" => "Alt text",
+            "footnote" => "1",
+            _ => "",
+        }
+    }
+
+    /// Markdown for the "renders as" preview: the snippet with sample content in place of `$0`.
+    pub fn preview(&self) -> String {
+        let mut md = self.snippet.replace(DATE, &today()).replace(CARET, self.sample());
+        if self.id == "footnote" {
+            md = format!("Text with a footnote{md}\n\n[^1]: The footnote text.");
+        }
+        md
+    }
+}
+
 /// Today's date in UTC as `YYYY-MM-DD`.
 pub fn today() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -620,6 +668,18 @@ mod tests {
             assert!(!c.title.is_empty() && !c.subtitle.is_empty() && !c.description.is_empty());
             assert!(!c.icon.is_empty() && c.icon.chars().count() <= 3);
             assert!(c.keywords.iter().all(|k| *k == k.to_lowercase()));
+        }
+    }
+
+    #[test]
+    fn every_preview_has_visible_content() {
+        for c in all() {
+            let md = c.preview();
+            assert!(!md.contains(CARET), "{} preview still has $0", c.id);
+            let self_contained = c.group == Diagrams || matches!(c.id, "divider" | "date");
+            if !self_contained {
+                assert!(!c.sample().is_empty(), "{} has no preview sample", c.id);
+            }
         }
     }
 }
