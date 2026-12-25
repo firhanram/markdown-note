@@ -32,6 +32,15 @@ cargo run --release
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it automatically).
 
+To install it as a regular macOS app, findable from Spotlight and Launchpad:
+
+```sh
+scripts/bundle-macos.sh               # builds and installs ~/Applications/Markdown Note.app
+scripts/bundle-macos.sh /Applications # or install somewhere else
+```
+
+Run it again after pulling changes to update the installed app.
+
 ## Where notes live
 
 | | Path |
