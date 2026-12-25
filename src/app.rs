@@ -133,6 +133,9 @@ pub struct App {
     pub toast: Option<String>,
     deco: RefCell<Option<(u64, bool, Rc<Decorations>)>>,
     live: RefCell<Option<LiveCache>>,
+    /// While the pointer is held in the editor: the text revision and the selection the live
+    /// projection was drawn with when the press began.
+    held: Option<(u64, (usize, usize))>,
     last_caret: usize,
     math: rune_kit::math::Client,
 }
@@ -170,6 +173,7 @@ impl App {
             toast: None,
             deco: RefCell::new(None),
             live: RefCell::new(None),
+            held: None,
             last_caret: 0,
             math: rune_kit::math::Client::default(),
         }
@@ -264,7 +268,10 @@ impl App {
     }
 
     pub fn live(&self, dark: bool) -> Rc<Live> {
-        let sel = self.editor.range();
+        let sel = match self.held {
+            Some((rev, sel)) if rev == self.rev => sel,
+            _ => self.editor.range(),
+        };
         let mut cache = self.live.borrow_mut();
         if let Some((rev, at, d, live)) = cache.as_ref()
             && *rev == self.rev
@@ -287,6 +294,18 @@ impl App {
             e.set_selection(edit.selection.0, edit.selection.1);
         });
         self.edited(tx);
+    }
+
+    /// Revealing markup under a held pointer moves the text beneath it, and Rune turns that into a
+    /// drag selection (a click near a table or diagram could select most of the note). Keep the
+    /// drawn projection until release.
+    pub fn set_pressing(&mut self, down: bool) {
+        self.held = if down {
+            let drawn = self.live.borrow().as_ref().filter(|c| c.0 == self.rev).map(|c| c.1);
+            Some((self.rev, drawn.unwrap_or_else(|| self.editor.range())))
+        } else {
+            None
+        };
     }
 
     /// The latest projection, whatever theme it was made for (task and link ranges don't depend on it).

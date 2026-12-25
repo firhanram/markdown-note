@@ -305,3 +305,26 @@ fn a_slash_block_typed_in_an_empty_list_item_replaces_the_bullet() {
     press(&mut rt, &mut t, Key::Enter);
     assert_eq!(rt.state.editor.text, "# ");
 }
+
+#[test]
+fn a_still_click_never_selects_even_when_it_reveals_a_block() {
+    let mut rt = Runtime::new(scene("welcome"), ui::view, (1500.0, 1000.0), Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    rt.click("editor");
+    rt.frame(0.02);
+    for i in 0..60 {
+        let (x, y) = (420.0, 30.0 + i as f32 * 16.0);
+        rt.frame(1.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        // A held mouse still reports moves; each one re-hit-tests against the current layout.
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let (a, b) = rt.state.editor.range();
+        assert_eq!(a, b, "click at y={y} selected {:?}", &rt.state.editor.text[a..b]);
+    }
+}

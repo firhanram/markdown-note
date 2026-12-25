@@ -417,7 +417,8 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
             s.snap_caret(true);
             s.refresh_slash();
         })
-        .on_input_key(editor_key);
+        .on_input_key(editor_key)
+        .on_pressing_change(|s: &mut App, down: bool, _: &mut Tx| s.set_pressing(down));
     let field_size = cx.layout_size("editor");
     if s.mode == Mode::Live {
         let live = s.live(f.dark);
