@@ -428,6 +428,9 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
             .conceal(live.conceal.iter().cloned())
             .replace_ranges(live.replace.iter().cloned())
             .on_input_press(live_press);
+        for (i, &at) in live.gaps.iter().enumerate() {
+            field = field.line_widget(at, crate::live::BLOCK_GAP, el().key(format!("gap-{i}")));
+        }
         for block in &live.blocks {
             if block.editing && matches!(block.kind, BlockKind::Table | BlockKind::Divider) {
                 continue;

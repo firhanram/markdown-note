@@ -53,6 +53,9 @@ pub struct Live {
     pub tasks: Vec<Task>,
     /// Link targets: (byte range of the visible link text, url) for ⌘-click.
     pub links: Vec<(Range<usize>, String)>,
+    /// Offsets on the last line of each filled code block or callout. The editor reserves
+    /// [`BLOCK_GAP`] below each, or the fill's outset would cover the top of the next line.
+    pub gaps: Vec<usize>,
 }
 
 impl BlockKind {
@@ -149,6 +152,7 @@ const LANG_LABEL_SIZE: f32 = 11.0;
 /// Room around code blocks, callouts and quotes, drawn outside the text so it doesn't shift.
 pub const BLOCK_PAD_X: f32 = 14.0;
 const BLOCK_PAD_Y: f32 = 6.0;
+pub const BLOCK_GAP: f32 = 2.0 * BLOCK_PAD_Y;
 const QUOTE_BAR: f32 = 3.0;
 const LINK_TEXT_CAP: usize = 1024;
 const URL_CAP: usize = 2048;
@@ -777,7 +781,10 @@ impl Projector<'_> {
     fn close_quote(&mut self) {
         if let Some((s, e, tint)) = self.quote.take() {
             let fill = match tint {
-                Some(c) => LineFill::new(s, e).bg(c.alpha(0.12)).radius(8.0).outset(BLOCK_PAD_X, BLOCK_PAD_Y),
+                Some(c) => {
+                    self.out.gaps.push(e);
+                    LineFill::new(s, e).bg(c.alpha(0.12)).radius(8.0).outset(BLOCK_PAD_X, BLOCK_PAD_Y)
+                }
                 None => LineFill::new(s, e).left_bar(QUOTE_BAR, self.f.overlay0).outset(BLOCK_PAD_X, 2.0),
             };
             self.out.fills.push(fill);
@@ -897,6 +904,7 @@ impl Projector<'_> {
             }
         }
         self.out.fills.push(self.code_fill(ls, block_end));
+        self.out.gaps.push(block_end);
         Some(close.map_or(b.len(), |c| next_line_start(b, c.2)))
     }
 
@@ -1729,6 +1737,15 @@ mod tests {
         assert_eq!(span_at(&l, 2).unwrap().color, Some(fl().subtext0));
         let list = "> - [ ] t\n> # H";
         assert_eq!(view(list, &proj(list, 0)), "☐ t\nH");
+    }
+
+    #[test]
+    fn filled_blocks_reserve_a_gap_after_their_last_line() {
+        let src = "> [!NOTE]\n> body\n\n> plain quote\n\n```\ncode\n```\nafter";
+        let l = proj(src, src.len());
+        let note_end = src.find("body").unwrap() + 4;
+        let fence_end = src.rfind("```").unwrap() + 3;
+        assert_eq!(l.gaps, vec![note_end, fence_end]);
     }
 
     #[test]
