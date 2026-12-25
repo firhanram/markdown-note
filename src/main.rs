@@ -8,6 +8,7 @@ mod highlight;
 mod icons;
 mod live;
 mod rules;
+mod runner;
 mod slash;
 mod store;
 mod theme;
@@ -26,6 +27,9 @@ fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let shift = ev.mods.shift;
+    if ev.key == Key::Enter && !shift {
+        return s.run_at_caret(tx);
+    }
     if let Key::Backspace = ev.key {
         if shift {
             ui::run_action(s, Action::Delete, tx);

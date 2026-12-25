@@ -19,6 +19,14 @@ A small, floating Markdown notes app for the desktop, built with
   class, state, ER, Gantt, pie, mindmap, timeline, git graph, quadrant, XY chart), links,
   images, footnotes and today's date. Each entry previews the Markdown it inserts and how it
   renders.
+- **Runnable code.** Code blocks in JavaScript, TypeScript, shell (`sh`, `bash`, `zsh`),
+  Python, Ruby, PHP, Perl, Lua, Go, Rust, Swift, C, C++ and Java get a Run button underneath;
+  ⌘↵ runs the block under the caret. What the program prints (output, errors, exit code) shows
+  below it and is never written into the note. Each block runs with the tools already installed:
+  Bun, Node or Deno for JavaScript/TypeScript (Node needs 22.6+ for TypeScript), `python3`,
+  `go run`, `rustc`, `cc`/`c++` and so on. Rust snippets without `fn main` run as its body, and
+  Go snippets without a `package` line get `package main`. Code runs from your home folder with
+  full access to your machine, like anything you run in a terminal, and only when you press Run.
 - **Floating.** "Float on Top" (⇧⌘F, or the layers button in the titlebar) keeps the window
   above other apps, on every Space and over full-screen apps. The setting is remembered.
 - **Local files.** Every note is a plain `.md` file, saved as you type. Deleted notes go to a
@@ -66,6 +74,7 @@ the platform's data directory (`~/.local/share`, `%APPDATA%`).
 | ⌘B / ⌘I | Bold / italic |
 | ⇧⌘X / ⇧⌘H | Strikethrough / highlight |
 | ⌘-click | Open a link (Live) |
+| ⌘↵ | Run the code block under the caret, or stop it (Live) |
 | ⇧⌘F | Toggle floating (always on top) |
 | ⇧⌘C | Copy note as Markdown |
 | ⇧⌘R | Reveal note in Finder |
@@ -91,6 +100,7 @@ target/debug/markdown-note --list-scenes
 | `src/widgets.rs` | Rendered tables, diagrams, math and dividers inside the editor |
 | `src/highlight.rs` | Markdown syntax colouring for Source mode |
 | `src/slash.rs` | The `/` block catalog, filtering and expansion |
+| `src/runner.rs` | Runs code blocks with the interpreter or compiler installed and collects their output |
 | `src/store.rs` | Notes on disk, written on a background thread |
 | `src/theme.rs` | Catppuccin flavors mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |

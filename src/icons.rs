@@ -29,3 +29,5 @@ icon!(DUPLICATE, "duplicate", r#"<rect x="8" y="8" width="13" height="13" rx="2"
 icon!(FOLDER, "folder", r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#);
 icon!(SLASH, "slash", r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M14.5 7.5l-5 9"/>"#);
 icon!(INFO, "info", r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#);
+icon!(PLAY, "play", r#"<path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1a.8.8 0 0 0-1.2.7z" fill="currentColor"/>"#);
+icon!(STOP, "stop", r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>"#);

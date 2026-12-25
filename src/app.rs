@@ -1,6 +1,7 @@
 //! App state and every action the UI and shortcuts can run.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,7 @@ use rune::{TextEdit, Tx, WakeKey, Waker, WindowHandle};
 use crate::highlight::{self, Decorations};
 use crate::live::{self, Live};
 use crate::rules::{self, Edit};
+use crate::runner::Run;
 use crate::slash::{self, Trigger};
 use crate::store::{self, Note, Settings, Store};
 use crate::theme;
@@ -138,6 +140,9 @@ pub struct App {
     held: Option<(u64, (usize, usize))>,
     last_caret: usize,
     math: rune_kit::math::Client,
+    waker: Option<Waker>,
+    /// Output of code blocks run in the current note, by [`live::Runnable::key`].
+    pub runs: HashMap<String, Run>,
 }
 
 pub fn now_unix() -> u64 {
@@ -176,11 +181,14 @@ impl App {
             held: None,
             last_caret: 0,
             math: rune_kit::math::Client::default(),
+            waker: None,
+            runs: HashMap::new(),
         }
     }
 
     pub fn setup(&mut self, waker: Waker) {
         self.math.set_waker(waker.clone());
+        self.waker = Some(waker.clone());
         if self.store.is_none() {
             self.store = Some(if self.demo {
                 Store::memory(Vec::new(), Settings::default())
@@ -404,6 +412,7 @@ impl App {
     }
 
     pub fn quit_flush(&mut self) {
+        self.runs.clear();
         self.save_now();
         self.save_settings();
         if let Some(store) = &self.store {
@@ -440,6 +449,7 @@ impl App {
         self.dirty = false;
         self.slash = None;
         self.slash_dismissed = None;
+        self.runs.clear();
     }
 
     fn push_new(&mut self) {
@@ -602,6 +612,9 @@ impl App {
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.poll_store() | self.math.changed();
+        for run in self.runs.values() {
+            changed |= run.take_changed();
+        }
         if self.dirty {
             self.save_now();
         }
@@ -611,6 +624,53 @@ impl App {
         }
         let _ = tx;
         changed
+    }
+
+    // ---- running code -----------------------------------------------------------------------
+
+    /// Runs the code block `key` (restarting it if it is still running).
+    pub fn run_block(&mut self, key: &str) {
+        let live = self.live_now();
+        let Some(r) = live.runnables.iter().find(|r| r.key == key) else { return };
+        let code = self.editor.text[r.code.clone()].to_owned();
+        self.runs.insert(r.key.clone(), Run::start(r.lang, &code, self.waker.clone()));
+    }
+
+    /// ⌘↵: runs the code block holding the caret. Returns false when there is none.
+    pub fn run_at_caret(&mut self, tx: &mut Tx) -> bool {
+        if self.mode != Mode::Live || self.overlay != Overlay::None {
+            return false;
+        }
+        let caret = self.editor.range().1;
+        let live = self.live_now();
+        let Some(r) = live.runnables.iter().find(|r| r.source.start <= caret && caret <= r.source.end) else {
+            return false;
+        };
+        let key = r.key.clone();
+        if self.runs.get(&key).is_some_and(Run::running) {
+            self.stop_run(&key);
+        } else {
+            self.run_block(&key);
+        }
+        tx.focus("editor", false);
+        true
+    }
+
+    pub fn stop_run(&mut self, key: &str) {
+        if let Some(run) = self.runs.get(key) {
+            run.stop();
+        }
+    }
+
+    pub fn clear_run(&mut self, key: &str) {
+        self.runs.remove(key);
+    }
+
+    pub fn copy_run(&mut self, key: &str, tx: &mut Tx) {
+        if let Some(run) = self.runs.get(key) {
+            tx.copy(run.text());
+            self.show_toast("Copied output", tx);
+        }
     }
 
     // ---- slash menu ---------------------------------------------------------------------

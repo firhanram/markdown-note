@@ -9,8 +9,9 @@ use rune_kit::Markdown;
 use crate::app::{App, Mode, Overlay};
 use crate::highlight::BODY_SIZE;
 use crate::icons;
-use crate::live::BlockKind;
+use crate::live::{BlockKind, Runnable};
 use crate::rules;
+use crate::runner::Status;
 use crate::slash::{self, Group};
 use crate::store;
 use crate::theme::{self, Flavor};
@@ -449,6 +450,14 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
             }
             field = field.line_widget_auto(block.anchor, widget);
         }
+        for r in &live.runnables {
+            let mut panel = run_panel(s, r, f);
+            if let Some([w, _]) = field_size {
+                let pad = crate::live::BLOCK_PAD_X;
+                panel = panel.w(w + 2.0 * pad).ml(-pad);
+            }
+            field = field.line_widget_auto(r.anchor, col().w_full().instant_changes().child(panel));
+        }
     } else {
         let deco = s.decorations(f.dark);
         field = field.spans(deco.spans.clone()).line_fills(deco.fills.iter().copied());
@@ -460,6 +469,128 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(col().w_full().max_w(760.0).self_center().px(32.0).pt(10.0).pb(28.0).child(field))
+}
+
+const OUTPUT: TextStyle = TextStyle::new(12.5, 420.0).mono().lh(18.0);
+/// Taller output scrolls inside its panel instead of pushing the rest of the note away.
+const OUTPUT_LINES_MAX: usize = 14;
+
+fn run_chip(key: &str, label: &str, ink: Color, ic: Option<&'static Icon>, f: &Flavor) -> El {
+    let mut chip = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .radius(6.0)
+        .center_y()
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(f.surface0)
+        .press_fill(f.surface1);
+    if let Some(ic) = ic {
+        chip = chip.child(icon(ic, 11.0).color(ink));
+    }
+    chip.child(text(label.to_owned()).font(SMALL).color(ink))
+}
+
+/// The bar under a runnable code block: Run / Stop, status, and what the script printed.
+fn run_panel(s: &App, r: &Runnable, f: &Flavor) -> El {
+    let run = s.runs.get(&r.key);
+    let running = run.is_some_and(|run| run.running());
+    let key = r.key.clone();
+    let toggle = if running {
+        run_chip("toggle", "Stop", f.red, Some(&icons::STOP), f)
+    } else {
+        run_chip("toggle", "Run", f.green, Some(&icons::PLAY), f)
+    }
+    .fill(f.surface0.alpha(0.45))
+    .help_keys(["⌘", "↵"])
+    .on_press({
+        let key = key.clone();
+        move |s: &mut App, _: &mut Tx| {
+            if s.runs.get(&key).is_some_and(|r| r.running()) {
+                s.stop_run(&key);
+            } else {
+                s.run_block(&key);
+            }
+        }
+    });
+    let mut bar = row().key("bar").w_full().gap(6.0).center_y().child(toggle);
+    let Some(run) = run else {
+        let hint = text("⌘↵").font(SMALL).color(f.overlay0);
+        return col().key(r.key.clone()).w_full().pt(10.0).pb(6.0).child(bar.child(hint));
+    };
+
+    let out = run.output();
+    let ms = out.elapsed.as_millis();
+    let took = if ms < 1000 { format!("{ms} ms") } else { format!("{:.1} s", out.elapsed.as_secs_f64()) };
+    let (status, ink) = match &out.status {
+        Status::Running => (format!("Running with {}…", out.engine), f.overlay1),
+        Status::Exited(0) => (format!("{} · {took}", out.engine), f.overlay1),
+        Status::Exited(code) => (format!("Exited with code {code} · {took}"), f.red),
+        Status::Killed => (format!("Stopped · {took}"), f.peach),
+        Status::Failed(_) => ("Couldn't run".to_owned(), f.red),
+    };
+    bar = bar.child(text(status).font(SMALL).color(ink)).child(spacer());
+    let has_output = !out.lines.is_empty();
+    if has_output {
+        let key = key.clone();
+        bar = bar.child(
+            run_chip("copy", "Copy", f.overlay2, None, f).on_press(move |s: &mut App, tx: &mut Tx| s.copy_run(&key, tx)),
+        );
+    }
+    if !running {
+        let key = key.clone();
+        bar = bar.child(run_chip("clear", "Clear", f.overlay2, None, f).on_press(move |s: &mut App, _: &mut Tx| s.clear_run(&key)));
+    }
+
+    let mut body = col().w_full();
+    let mut chunk: Option<(bool, String)> = None;
+    let flush = |body: El, chunk: Option<(bool, String)>| match chunk {
+        Some((stderr, t)) => body.child(text(t).font(OUTPUT).color(if stderr { f.red } else { f.text }).wrap().selectable(true)),
+        None => body,
+    };
+    for line in &out.lines {
+        match &mut chunk {
+            Some((stderr, t)) if *stderr == line.stderr => {
+                t.push('\n');
+                t.push_str(&line.text);
+            }
+            _ => {
+                body = flush(body, chunk.take());
+                chunk = Some((line.stderr, line.text.clone()));
+            }
+        }
+    }
+    body = flush(body, chunk);
+    if let Status::Failed(msg) = &out.status {
+        body = body.child(text(msg.clone()).font(SMALL).color(f.red).wrap().selectable(true));
+    }
+    if out.truncated {
+        body = body.child(text("Output truncated").font(SMALL).color(f.overlay1).pt(4.0));
+    }
+    let show_panel = has_output || matches!(out.status, Status::Failed(_));
+    let tall = out.lines.len() > OUTPUT_LINES_MAX;
+    drop(out);
+
+    let mut root = col().key(r.key.clone()).w_full().pt(10.0).pb(6.0).gap(6.0).child(bar);
+    if show_panel {
+        let mut panel = col()
+            .key("output")
+            .w_full()
+            .radius(8.0)
+            .fill(f.mantle)
+            .border(1.0, f.surface0)
+            .px(12.0)
+            .py(9.0)
+            .child(body);
+        if tall {
+            panel = panel.h(OUTPUT_LINES_MAX as f32 * OUTPUT.line_height + 18.0).scroll(ScrollSpec { stick_bottom: true });
+        }
+        root = root.child(panel);
+    }
+    root
 }
 
 fn preview(s: &App, f: &Flavor) -> El {

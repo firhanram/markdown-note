@@ -1,10 +1,12 @@
 //! Named states for headless snapshots (`--scene NAME --snap out.png`). They never touch disk.
 
 use crate::app::{App, Mode, Overlay};
+use crate::runner::{Line, Run, Status};
 use crate::store;
 
 const DOCKER: &str = "# Docker\n\nRun a container:\n\n```sh\ndocker run --rm -it -p 8080:80 nginx\n```\n\n- [x] Install Docker\n- [ ] Learn compose\n";
 const SHELL: &str = "# Shell Commands\n\n| Command | Does |\n| --- | --- |\n| `ls -la` | list files |\n| `grep -rn` | search |\n";
+const SCRIPTS: &str = "# Scratchpad\n\nTotals for the trip:\n\n```ts\ntype Item = { name: string; cost: number };\nconst items: Item[] = [\n  { name: \"train\", cost: 42 },\n  { name: \"hotel\", cost: 180 },\n];\nconst total = items.reduce((sum, i) => sum + i.cost, 0);\nconsole.log(\"total:\", total);\nconsole.table(items);\n```\n\nAnd one that fails:\n\n```js\nconsole.log(\"before\");\nthrow new Error(\"nope\");\n```\n\n```js\nconsole.log(\"not run yet\");\n```\n";
 const IDEAS: &str = "## Weekend ideas\n\n1. Hike the ridge trail\n2. Try the **new** ramen place\n3. Finish *the book*\n";
 
 fn seed(s: &mut App) {
@@ -62,6 +64,32 @@ pub const SCENES: &[Scene] = &[
         s.settings.pinned.push("docker".into());
         s.overlay = Overlay::Browse;
         s.query.focused = true;
+    }),
+    ("run", |s| {
+        seed(s);
+        s.load_demo(vec![("scripts", SCRIPTS)]);
+        let out = |t: &str| Line { stderr: false, text: t.into() };
+        let err = |t: &str| Line { stderr: true, text: t.into() };
+        let table = [
+            "┌───┬───────┬──────┐",
+            "│   │ name  │ cost │",
+            "├───┼───────┼──────┤",
+            "│ 0 │ train │ 42   │",
+            "│ 1 │ hotel │ 180  │",
+            "└───┴───────┴──────┘",
+        ];
+        let mut lines = vec![out("total: 222")];
+        lines.extend(table.iter().map(|l| out(l)));
+        s.runs.insert("run-0".into(), Run::finished("bun", lines, Status::Exited(0)));
+        let failed = vec![
+            out("before"),
+            err("file:///tmp/main.mjs:2"),
+            err("throw new Error(\"nope\");"),
+            err("Error: nope"),
+            err("    at file:///tmp/main.mjs:2:7"),
+        ];
+        s.runs.insert("run-1".into(), Run::finished("node", failed, Status::Exited(1)));
+        s.editor.set_caret(0);
     }),
     ("floating", |s| {
         seed(s);

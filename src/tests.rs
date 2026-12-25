@@ -328,3 +328,43 @@ fn a_still_click_never_selects_even_when_it_reveals_a_block() {
         assert_eq!(a, b, "click at y={y} selected {:?}", &rt.state.editor.text[a..b]);
     }
 }
+
+#[test]
+fn run_button_runs_the_block_and_shows_its_output() {
+    let mut s = scene("empty");
+    s.load_demo(vec![("js", "# Script\n\n```js\nconsole.log('hello from', 40 + 2)\n```\n")]);
+    let mut rt = runtime(s);
+    let mut t = 0.0;
+    assert!(rt.find("run-0").is_some(), "run bar is drawn under the block");
+    rt.click("run-0/bar/toggle");
+    step(&mut rt, &mut t);
+    assert!(rt.state.runs.contains_key("run-0"), "pressing Run starts it");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while rt.state.runs["run-0"].running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rt.invalidate();
+    step(&mut rt, &mut t);
+    let text = rt.state.runs["run-0"].text();
+    let status = rt.state.runs["run-0"].output().status.clone();
+    match status {
+        crate::runner::Status::Failed(msg) => eprintln!("skipped: {msg}"),
+        other => {
+            assert_eq!(other, crate::runner::Status::Exited(0));
+            assert_eq!(text, "hello from 42\n");
+            assert!(rt.find("run-0/output").is_some(), "output panel is drawn");
+        }
+    }
+    assert!(rt.state.editor.text.ends_with("```\n"), "running never edits the note");
+    rt.click("run-0/bar/clear");
+    step(&mut rt, &mut t);
+    assert!(!rt.state.runs.contains_key("run-0"));
+}
+
+#[test]
+fn switching_notes_drops_their_output() {
+    let mut s = scene("run");
+    assert!(!s.runs.is_empty());
+    s.load_demo(vec![("other", "text")]);
+    assert!(s.runs.is_empty());
+}

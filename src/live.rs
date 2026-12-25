@@ -8,6 +8,7 @@ use rune::{Color, LineFill, Span};
 use rune_kit::syntax::{Highlighter, Paint, SyntaxTheme};
 
 use crate::highlight::heading_size;
+use crate::runner::Lang;
 use crate::theme::Flavor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,20 @@ pub struct Block {
     /// True while the caret is inside the block: its source is shown (and styled) for editing.
     /// Mermaid/Math still get a live widget under the source while editing; Table/Divider don't.
     pub editing: bool,
+}
+
+/// A fenced code block in a language that can run, which gets a run bar below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runnable {
+    /// "run-<ordinal>" among runnable blocks; keeps a block's output while it is edited.
+    pub key: String,
+    pub lang: Lang,
+    /// Byte range of the code between the fences.
+    pub code: Range<usize>,
+    /// The whole block, fences included.
+    pub source: Range<usize>,
+    /// Where the run bar is anchored: the end of the block.
+    pub anchor: usize,
 }
 
 /// A GFM task marker drawn as a checkbox glyph.
@@ -57,6 +72,7 @@ pub struct Live {
     /// callout, sorted and deduplicated. The editor reserves [`BLOCK_GAP`] below each, or the
     /// fill's outset would crowd or cover the neighbouring line.
     pub gaps: Vec<usize>,
+    pub runnables: Vec<Runnable>,
 }
 
 impl BlockKind {
@@ -315,6 +331,17 @@ fn next_line_start(b: &[u8], le: usize) -> usize {
 }
 
 /// Start of the newline that ends the line before the one starting at `ls` (`ls > 0`).
+/// `end` moved back over one trailing line break, staying at or after `start`.
+fn trim_newline(b: &[u8], start: usize, mut end: usize) -> usize {
+    if end > start && b[end - 1] == b'\n' {
+        end -= 1;
+    }
+    if end > start && b[end - 1] == b'\r' {
+        end -= 1;
+    }
+    end
+}
+
 fn newline_before(b: &[u8], ls: usize) -> usize {
     let nl = ls - 1;
     if nl > 0 && b[nl - 1] == b'\r' { nl - 1 } else { nl }
@@ -914,7 +941,18 @@ impl Projector<'_> {
             }
         }
         self.out.fills.push(self.code_fill(ls, block_end));
-        self.gap_around(ls, block_end);
+        let code = next.min(body_end)..trim_newline(b, next.min(body_end), body_end);
+        match Lang::from_tag(lang) {
+            Some(lang) if !self.src[code.clone()].trim().is_empty() => {
+                // The run bar takes the room the gap would have reserved below the block.
+                if ls > 0 {
+                    self.out.gaps.push(ls - 1);
+                }
+                let key = format!("run-{}", self.out.runnables.len());
+                self.out.runnables.push(Runnable { key, lang, code, source: ls..block_end, anchor: block_end });
+            }
+            _ => self.gap_around(ls, block_end),
+        }
         Some(close.map_or(b.len(), |c| next_line_start(b, c.2)))
     }
 
@@ -1765,6 +1803,26 @@ mod tests {
         let l = proj(src, src.len());
         let first_end = src.find("```\n```").unwrap() + 3;
         assert_eq!(l.gaps, vec![first_end, src.len()]);
+    }
+
+    #[test]
+    fn code_blocks_are_runnable_and_their_bar_replaces_the_gap_below() {
+        let src = "```js\nconsole.log(1)\n```\n\n```TypeScript\nlet x: number\n```\n```json\n{}\n```\n```ts\n  \n```";
+        for caret in [0, src.len()] {
+            let l = proj(src, caret);
+            let keys: Vec<_> = l.runnables.iter().map(|r| (r.key.as_str(), r.lang)).collect();
+            assert_eq!(keys, vec![("run-0", Lang::Js), ("run-1", Lang::Ts)], "empty blocks and data don't run");
+            assert_eq!(&src[l.runnables[0].code.clone()], "console.log(1)");
+            assert_eq!(&src[l.runnables[1].code.clone()], "let x: number");
+            let first_end = src.find("```\n\n").unwrap() + 3;
+            assert_eq!(l.runnables[0].anchor, first_end);
+            assert_eq!(l.runnables[0].source, 0..first_end);
+            assert!(!l.gaps.contains(&first_end), "no gap under a runnable block: {:?}", l.gaps);
+        }
+        let open = "```ts\nconsole.log(1)\n";
+        let l = proj(open, open.len());
+        assert_eq!(&open[l.runnables[0].code.clone()], "console.log(1)");
+        assert_eq!(l.runnables[0].anchor, open.len());
     }
 
     #[test]
