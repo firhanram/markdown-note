@@ -23,10 +23,6 @@ use app::{App, Mode, Overlay};
 use ui::Action;
 
 fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.overlay == Overlay::Settings && ev.key == Key::Escape {
-        s.close_overlay(tx);
-        return true;
-    }
     if !ev.mods.cmd {
         return false;
     }
@@ -42,14 +38,10 @@ fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let Key::Command(c) = ev.key else { return false };
-    let editing = matches!((c, shift), ('b' | 'i', false) | ('x' | 'h', true));
-    if editing && s.overlay == Overlay::Settings {
-        return true;
-    }
     match (c, shift) {
         ('k', false) => s.open_overlay(Overlay::Palette, tx),
         ('p', false) => s.open_overlay(Overlay::Browse, tx),
-        (',', false) => s.open_overlay(Overlay::Settings, tx),
+        (',', false) => s.open_settings(tx),
         ('n', false) => s.new_note(tx),
         ('d', false) => s.duplicate_note(tx),
         ('e', false) => s.set_mode(s.mode.next(), tx),

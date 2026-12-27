@@ -1,9 +1,9 @@
-//! Views: titlebar, editor, preview, slash menu, command palette, note browser, settings page,
-//! footer.
+//! Views: titlebar, editor, preview, slash menu, command palette, note browser, footer, and the
+//! settings window.
 
 use rune::{
-    Align, Color, Cx, El, Icon, InputPress, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, col, el, icon,
-    row, spacer, text, text_input,
+    Align, Color, ColorScheme, Cx, El, Icon, InputPress, Key, KeyEvent, ScrollSpec, SharedWindowSpec, Side,
+    TextStyle, Titlebar, Tx, col, el, icon, row, spacer, text, text_input,
 };
 use rune_kit::{Markdown, Switch};
 
@@ -48,7 +48,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(slash_menu(s, cx, f, caret));
     }
     match s.overlay {
-        Overlay::None | Overlay::Settings => {}
+        Overlay::None => {}
         Overlay::Palette => root = root.child(scrim(f, palette(s, f))),
         Overlay::Browse => root = root.child(scrim(f, browser(s, f))),
     }
@@ -204,9 +204,6 @@ fn toast(msg: &str, f: &Flavor) -> El {
 
 fn body(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
     let area = col().key("body").w_full().grow(1.0).min_h(0.0);
-    if s.overlay == Overlay::Settings {
-        return area.child(settings_page(s, f));
-    }
     match s.mode {
         Mode::Live | Mode::Source => area.child(editor(s, cx, f)),
         Mode::Read => area.child(preview(s, f)),
@@ -907,10 +904,7 @@ pub fn run_action(s: &mut App, action: Action, tx: &mut Tx) {
         }
         Action::InsertBlock => s.insert_block(tx),
         Action::ToggleFloat => s.toggle_floating(tx),
-        Action::Settings => {
-            s.overlay = Overlay::None;
-            s.open_overlay(Overlay::Settings, tx);
-        }
+        Action::Settings => s.open_settings(tx),
         Action::Live => s.set_mode(Mode::Live, tx),
         Action::Source => s.set_mode(Mode::Source, tx),
         Action::Read => s.set_mode(Mode::Read, tx),
@@ -929,7 +923,7 @@ impl App {
         match self.overlay {
             Overlay::Palette => palette_matches(&self.query.text).len(),
             Overlay::Browse => self.browse_list().len(),
-            Overlay::None | Overlay::Settings => 0,
+            Overlay::None => 0,
         }
     }
 
@@ -955,7 +949,7 @@ impl App {
                     self.open_note(&id, tx);
                 }
             }
-            Overlay::None | Overlay::Settings => {}
+            Overlay::None => {}
         }
     }
 }
@@ -1113,13 +1107,15 @@ fn browser(s: &App, f: &Flavor) -> El {
     card(f, "browser", "Search for notes…", s).child(header).child(list)
 }
 
-// ---- settings page ----------------------------------------------------------------------------
+// ---- settings window --------------------------------------------------------------------------
 
+pub const SETTINGS_WINDOW: &str = "settings";
+pub const SETTINGS_SIZE: (f32, f32) = (720.0, 640.0);
 /// Six cards and their gaps fit the page at the default window width, so a family stays on one row.
 const CARD_W: f32 = 96.0;
 const CARD_GAP: f32 = 10.0;
 const CARD_PREVIEW_H: f32 = 62.0;
-const SETTINGS_W: f32 = 680.0;
+const SETTINGS_PAD: f32 = 28.0;
 const SECTION: TextStyle = TextStyle::new(11.0, 650.0).lh(14.0).tracking(0.7);
 const SETTING: TextStyle = TextStyle::new(14.0, 520.0).lh(19.0);
 
@@ -1227,7 +1223,7 @@ fn settings_page(s: &App, f: &Flavor) -> El {
     let k = theme::kit(f);
     let floating = setting_row(
         "Float on Top",
-        text("Keep this window above other apps, on every Space and over full-screen apps.").font(UI).color(f.overlay1).wrap(),
+        text("Keep the note window above other apps, on every Space and over full-screen apps.").font(UI).color(f.overlay1).wrap(),
         Switch::new(s.settings.floating)
             .key("setting-floating")
             .label("Float on Top")
@@ -1260,20 +1256,6 @@ fn settings_page(s: &App, f: &Flavor) -> El {
         reveal,
         f,
     );
-    let header = row()
-        .w_full()
-        .max_w(SETTINGS_W)
-        .self_center()
-        .px(24.0)
-        .pt(8.0)
-        .pb(12.0)
-        .center_y()
-        .child(text("Settings").font(TextStyle::new(22.0, 650.0).lh(28.0)).color(f.text))
-        .child(spacer())
-        .child(
-            icon_button("close-settings", &icons::CLOSE, "Close Settings", &["esc"], false, f)
-                .on_press(|s: &mut App, tx: &mut Tx| s.close_overlay(tx)),
-        );
     let body = col()
         .key("settings")
         .w_full()
@@ -1283,15 +1265,55 @@ fn settings_page(s: &App, f: &Flavor) -> El {
         .child(
             col()
                 .w_full()
-                .max_w(SETTINGS_W)
-                .self_center()
-                .px(24.0)
-                .pt(4.0)
+                .px(SETTINGS_PAD)
+                .pt(8.0)
                 .pb(32.0)
                 .gap(28.0)
                 .child(section("settings-appearance", "Appearance", theme_setting(s, f), f))
                 .child(section("settings-window", "Window", group(floating, f), f))
                 .child(section("settings-notes", "Notes", group(notes, f), f)),
         );
-    col().key("settings-page").role("region").label("Settings").w_full().grow(1.0).min_h(0.0).child(header).child(body)
+    col().key("settings-page").role("region").label("Settings").w_full().grow(1.0).min_h(0.0).child(body)
+}
+
+fn settings_titlebar(cx: &mut Cx<App>, f: &Flavor) -> El {
+    let insets = cx.chrome_insets();
+    row()
+        .key("settings-titlebar")
+        .h(TITLEBAR_H)
+        .w_full()
+        .pl(insets.leading.max(12.0))
+        .pr(insets.trailing.max(10.0))
+        .center()
+        .window_drag()
+        .child(text("Settings").font(TITLE).color(f.subtext1))
+}
+
+/// The settings window's view, drawn from the same state as the note window.
+pub fn settings_view(s: &App, cx: &mut Cx<App>) -> El {
+    let f = s.flavor(cx.system_dark());
+    app::sync_color_scheme(&s.settings.theme);
+    col()
+        .key("settings-root")
+        .w_full()
+        .h_full()
+        .fill(f.base)
+        .child(settings_titlebar(cx, f))
+        .child(settings_page(s, f))
+}
+
+fn settings_key(_: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let close = ev.key == Key::Escape || (ev.mods.cmd && !ev.mods.shift && ev.key == Key::Command('w'));
+    if close {
+        tx.close_window();
+    }
+    close
+}
+
+pub fn settings_window(scheme: ColorScheme) -> SharedWindowSpec<App> {
+    SharedWindowSpec::new(SETTINGS_WINDOW, "Settings", SETTINGS_SIZE, settings_view)
+        .min_size((480.0, 360.0))
+        .titlebar(Titlebar::new(TITLEBAR_H))
+        .color_scheme(scheme)
+        .on_key_capture(settings_key)
 }

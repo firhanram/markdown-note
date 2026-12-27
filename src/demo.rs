@@ -94,8 +94,6 @@ pub const SCENES: &[Scene] = &[
     ("settings", |s| {
         seed(s);
         s.settings.theme = "tokyonight-storm".into();
-        s.overlay = Overlay::Settings;
-        s.editor.focused = false;
     }),
     ("floating", |s| {
         seed(s);

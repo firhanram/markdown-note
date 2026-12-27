@@ -35,10 +35,10 @@ system.
   full access to your machine, like anything you run in a terminal, and only when you press Run.
 - **Floating.** "Float on Top" (⇧⌘F, or the layers button in the titlebar) keeps the window
   above other apps, on every Space and over full-screen apps. The setting is remembered.
-- **Settings.** ⌘, opens the settings page: pick a theme (every variant of each family, or
-  "Auto" to switch between a family's light and dark versions with the system), turn floating
-  on or off, and find the notes folder. Changes apply and save immediately; Esc goes back to the
-  note.
+- **Settings.** ⌘, opens the settings window beside the note: pick a theme (every variant of
+  each family, or "Auto" to switch between a family's light and dark versions with the system),
+  turn floating on or off, and find the notes folder. Changes apply to the note and save
+  immediately; Esc or ⌘W closes the window.
 - **Local files.** Every note is a plain `.md` file, saved as you type. Deleted notes go to a
   `.trash` folder, not away.
 
@@ -105,7 +105,7 @@ target/debug/markdown-note --list-scenes
 | --- | --- |
 | `src/main.rs` | Window setup, titlebar, keyboard shortcuts |
 | `src/app.rs` | App state and actions (notes, saving, floating, slash menu, overlays) |
-| `src/ui.rs` | Views: titlebar, editor, preview, slash menu, actions palette, note browser, settings |
+| `src/ui.rs` | Views: titlebar, editor, preview, slash menu, actions palette, note browser, settings window |
 | `src/live.rs` | Live mode: which Markdown to hide, replace, style or render as a block |
 | `src/rules.rs` | Notion-like editing: list continuation, Backspace, Tab, inline toggles |
 | `src/widgets.rs` | Rendered tables, diagrams, math and dividers inside the editor |

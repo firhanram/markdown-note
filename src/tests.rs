@@ -234,6 +234,23 @@ fn live_doc(doc: &str, caret: usize) -> (Runtime<App>, f64) {
     (rt, t)
 }
 
+fn settings_runtime(s: App) -> Runtime<App> {
+    let mut rt = Runtime::new(s, ui::settings_view, ui::SETTINGS_SIZE, Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    rt
+}
+
+/// The whole app, so `Tx::open_shared_window` really opens the settings window.
+fn app_runtime(name: &str) -> Runtime<App> {
+    let size = (760.0, 560.0);
+    let spec = rune::AppSpec::new("Untitled", size, App::init, ui::view);
+    let mut rt = rune::App::new(spec).headless_runtime(size, Env { system_dark: true, scale: 2.0 });
+    let (_, f) = *demo::SCENES.iter().find(|(n, _)| *n == name).expect("scene");
+    rt.update(move |s, _| f(s));
+    rt.frame(0.0);
+    rt
+}
+
 fn click_in_settings(rt: &mut Runtime<App>, t: &mut f64, key: &str) {
     let k = key.to_owned();
     rt.update(move |_, tx| tx.scroll_into_view_in("settings", k));
@@ -244,26 +261,55 @@ fn click_in_settings(rt: &mut Runtime<App>, t: &mut f64, key: &str) {
     step(rt, t);
 }
 
+fn cmd(c: char) -> KeyEvent {
+    KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ..Mods::NONE } }
+}
+
 #[test]
-fn settings_page_picks_a_theme_and_toggles_floating() {
-    let mut rt = runtime(scene("welcome"));
+fn settings_open_in_their_own_window() {
+    let mut rt = app_runtime("welcome");
     let mut t = 0.0;
-    assert_eq!(rt.state.flavor(true).name, "catppuccin-mocha");
-    assert_eq!(rt.state.flavor(false).name, "catppuccin-latte", "the default follows the system");
     rt.click("open-palette");
     step(&mut rt, &mut t);
     rt.click("overlay-query");
     step(&mut rt, &mut t);
     typ(&mut rt, &mut t, "settings");
     press(&mut rt, &mut t, Key::Enter);
-    assert_eq!(rt.state.overlay, Overlay::Settings);
-    assert!(rt.find("settings").is_some(), "the page replaces the note");
-    assert!(rt.find("editor").is_none());
+    assert_eq!(rt.shared_window_keys(), [ui::SETTINGS_WINDOW]);
+    assert_eq!(rt.state.overlay, Overlay::None, "the palette closes");
+    assert!(rt.find("editor").is_some(), "the note stays in its window");
+    assert!(rt.find("settings").is_none());
+
+    rt.key(cmd(','));
+    step(&mut rt, &mut t);
+    assert_eq!(rt.shared_window_keys(), [ui::SETTINGS_WINDOW], "⌘, again brings the same window forward");
+
+    let picked = rt
+        .with_window(ui::SETTINGS_WINDOW, |w| {
+            let mut t = 0.0;
+            w.frame(t);
+            assert!(w.find("settings-page").is_some());
+            click_in_settings(w, &mut t, "theme-tokyonight-storm");
+            w.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+            step(w, &mut t);
+        })
+        .is_some();
+    assert!(picked, "the settings window is open");
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.settings.theme, "tokyonight-storm", "the note window shares the choice");
+    assert!(rt.shared_window_keys().is_empty(), "esc closes the settings window");
+}
+
+#[test]
+fn settings_window_picks_a_theme_and_toggles_floating() {
+    let mut rt = settings_runtime(scene("welcome"));
+    let mut t = 0.0;
+    assert_eq!(rt.state.flavor(true).name, "catppuccin-mocha");
+    assert_eq!(rt.state.flavor(false).name, "catppuccin-latte", "the default follows the system");
 
     click_in_settings(&mut rt, &mut t, "theme-tokyonight-storm");
     assert_eq!(rt.state.settings.theme, "tokyonight-storm");
     assert_eq!(rt.state.flavor(false).name, "tokyonight-storm", "a fixed variant ignores the system");
-    assert_eq!(rt.state.overlay, Overlay::Settings, "picking a theme stays on the page");
 
     click_in_settings(&mut rt, &mut t, "theme-rose-pine");
     assert_eq!(rt.state.flavor(true).name, "rose-pine-main");
@@ -272,18 +318,12 @@ fn settings_page_picks_a_theme_and_toggles_floating() {
     assert!(!rt.state.settings.floating);
     click_in_settings(&mut rt, &mut t, "setting-floating");
     assert!(rt.state.settings.floating);
-    assert_eq!(rt.state.overlay, Overlay::Settings);
-
-    rt.click("close-settings");
-    step(&mut rt, &mut t);
-    assert_eq!(rt.state.overlay, Overlay::None);
-    assert!(rt.find("editor").is_some());
     assert_eq!(rt.state.settings.theme, "rose-pine");
 }
 
 #[test]
 fn settings_page_lists_every_theme_once() {
-    let rt = runtime(scene("settings"));
+    let rt = settings_runtime(scene("settings"));
     for c in crate::theme::choices() {
         assert!(rt.find(&format!("theme-{}", c.id())).is_some(), "{} has a card", c.id());
     }
@@ -293,10 +333,16 @@ fn settings_page_lists_every_theme_once() {
 }
 
 #[test]
+fn the_settings_page_fills_its_window() {
+    let rt = settings_runtime(scene("settings"));
+    let (page, _) = rt.presented("settings-page").expect("page");
+    assert!((page[2] - ui::SETTINGS_SIZE.0).abs() < 0.5, "full width: {page:?}");
+    assert!((page[1] + page[3] - ui::SETTINGS_SIZE.1).abs() < 0.5, "reaches the bottom: {page:?}");
+}
+
+#[test]
 fn a_family_of_six_themes_fits_one_row_at_the_default_width() {
-    let s = scene("settings");
-    let mut rt = Runtime::new(s, ui::view, (680.0, 480.0), Env { system_dark: true, scale: 2.0 });
-    rt.frame(0.0);
+    let rt = settings_runtime(scene("settings"));
     let tops: Vec<f32> = crate::theme::choices()
         .into_iter()
         .filter(|c| c.family().id == "tomorrow")

@@ -14,6 +14,7 @@ use crate::runner::Run;
 use crate::slash::{self, Trigger};
 use crate::store::{self, Note, Settings, Store};
 use crate::theme::{self, Flavor};
+use crate::ui;
 
 const SAVE_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
@@ -28,6 +29,18 @@ thread_local! {
     static WINDOW: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
     static FLOATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SCHEME: std::cell::Cell<ColorScheme> = const { std::cell::Cell::new(ColorScheme::System) };
+    static SETTINGS_WINDOW: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+}
+
+/// The note window, and the settings window while it is open.
+fn each_window(f: impl Fn(&WindowHandle)) {
+    WINDOW.with(|w| w.borrow().as_ref().map(&f));
+    SETTINGS_WINDOW.with(|w| w.borrow().as_ref().filter(|h| !h.is_closed()).map(&f));
+}
+
+fn float_window(h: &WindowHandle, on: bool) {
+    h.set_always_on_top(on);
+    h.set_collection_behavior(on.then_some(FLOAT_COLLECTION_BEHAVIOR));
 }
 
 /// Remembers the native window (it may be recreated) and re-applies the floating level and
@@ -49,21 +62,12 @@ pub fn sync_color_scheme(theme_id: &str) {
     if SCHEME.with(|c| c.replace(scheme)) == scheme {
         return;
     }
-    WINDOW.with(|w| {
-        if let Some(h) = w.borrow().as_ref() {
-            h.set_color_scheme(scheme);
-        }
-    });
+    each_window(|h| h.set_color_scheme(scheme));
 }
 
 fn apply_floating(on: bool) {
     FLOATING.with(|f| f.set(on));
-    WINDOW.with(|w| {
-        if let Some(h) = w.borrow().as_ref() {
-            h.set_always_on_top(on);
-            h.set_collection_behavior(on.then_some(FLOAT_COLLECTION_BEHAVIOR));
-        }
-    });
+    each_window(|h| float_window(h, on));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,8 +121,6 @@ pub enum Overlay {
     None,
     Palette,
     Browse,
-    /// The settings page, in place of the note.
-    Settings,
 }
 
 pub struct NoteEntry {
@@ -575,9 +577,6 @@ impl App {
 
     pub fn toggle_floating(&mut self, tx: &mut Tx) {
         self.set_floating(!self.settings.floating);
-        if self.overlay == Overlay::Settings {
-            return;
-        }
         let msg = if self.settings.floating { "Floating on top" } else { "Floating off" };
         self.close_overlay(tx);
         self.show_toast(msg, tx);
@@ -804,13 +803,25 @@ impl App {
             Overlay::Browse => self.browse_list().iter().position(|&i| i == self.current).unwrap_or(0),
             _ => 0,
         };
-        if which == Overlay::Settings {
-            self.editor.focused = false;
-            self.query.focused = false;
-            tx.focus(format!("theme-{}", theme::canonical(&self.settings.theme)), false);
-        } else {
-            tx.focus("overlay-query", false);
+        tx.focus("overlay-query", false);
+    }
+
+    /// Opens the settings window, or brings it forward when it is already open.
+    pub fn open_settings(&mut self, tx: &mut Tx) {
+        self.save_now();
+        self.slash = None;
+        self.close_overlay(tx);
+        let open = SETTINGS_WINDOW.with(|w| w.borrow().as_ref().is_some_and(|h| !h.is_closed()));
+        if open {
+            tx.focus_window(ui::SETTINGS_WINDOW);
+            return;
         }
+        let handle = tx.open_shared_window(ui::settings_window(SCHEME.with(std::cell::Cell::get)));
+        // A floating note sits above normal windows, so the settings window floats with it.
+        if FLOATING.with(std::cell::Cell::get) {
+            float_window(&handle, true);
+        }
+        SETTINGS_WINDOW.with(|w| *w.borrow_mut() = Some(handle));
     }
 
     pub fn close_overlay(&mut self, tx: &mut Tx) {
