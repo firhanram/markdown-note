@@ -3,11 +3,11 @@
 
 use rune::{
     Align, Color, ColorScheme, Cx, El, Icon, InputPress, Key, KeyEvent, ScrollSpec, SharedWindowSpec, Side,
-    TextStyle, Titlebar, Tx, col, el, icon, row, spacer, text, text_input,
+    TextEdit, TextStyle, Titlebar, Tx, col, el, icon, row, spacer, text, text_input,
 };
 use rune_kit::{Kit, Markdown, Switch};
 
-use crate::app::{self, App, Mode, Overlay};
+use crate::app::{self, App, GateScreen, Mode, Overlay};
 use crate::highlight::BODY_SIZE;
 use crate::icons;
 use crate::live::{self, BlockKind, Callout, Runnable};
@@ -33,6 +33,16 @@ const EDITOR: TextStyle = TextStyle::new(BODY_SIZE, 420.0).lh(25.0);
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let f = s.flavor(cx.system_dark());
     app::sync_color_scheme(&s.settings.theme);
+    if let Some(screen) = &s.gate.screen {
+        let mut root = gate(s, screen, f);
+        if let Some(msg) = &s.toast {
+            root = root.child(toast(msg, f));
+        }
+        return root;
+    }
+    if !app::DESKTOP && !s.loaded {
+        return col().key("root").w_full().h_full().fill(f.base);
+    }
     let mut root = col()
         .key("root")
         .w_full()
@@ -197,6 +207,221 @@ fn toast(msg: &str, f: &Flavor) -> El {
                 .border(1.0, f.surface1)
                 .shadow(6.0, 18.0, Color::BLACK.alpha(0.25))
                 .child(text(msg.to_owned()).font(UI).color(f.text)),
+        )
+}
+
+// ---- passphrase gate -----------------------------------------------------------------------
+
+const GATE_TITLE: TextStyle = TextStyle::new(20.0, 650.0).lh(26.0);
+const RECOVERY_KEY: TextStyle = TextStyle::new(14.5, 500.0).mono().lh(23.0);
+
+fn gate(s: &App, screen: &GateScreen, f: &Flavor) -> El {
+    let g = &s.gate;
+    let (title, intro, action, working) = match screen {
+        GateScreen::Create => (
+            "Encrypt your notes",
+            "Choose a passphrase. Notes are encrypted with it in this browser and when they sync, \
+             so only you can read them.",
+            "Encrypt notes",
+            "Encrypting…",
+        ),
+        GateScreen::Unlock => (
+            "Unlock your notes",
+            "Enter your passphrase to decrypt the notes saved in this browser.",
+            "Unlock",
+            "Unlocking…",
+        ),
+        GateScreen::Recover => (
+            "Use your recovery key",
+            "Enter the recovery key you saved when you set up encryption, then choose a new \
+             passphrase.",
+            "Set new passphrase",
+            "Unlocking…",
+        ),
+        GateScreen::RecoveryKey(_) => (
+            "Save your recovery key",
+            "If you forget your passphrase, this key is the only way back into your notes. Keep \
+             it somewhere safe, like a password manager. It won't be shown again.",
+            "I've saved it",
+            "",
+        ),
+    };
+    let mut card = col()
+        .key("gate")
+        .role("dialog")
+        .label(title)
+        .w_full()
+        .max_w(400.0)
+        .px(28.0)
+        .py(28.0)
+        .gap(14.0)
+        .radius(14.0)
+        .fill(f.mantle)
+        .border(1.0, f.surface1)
+        .child(text(title).font(GATE_TITLE).color(f.text))
+        .child(text(intro).font(UI).color(f.subtext0).wrap());
+
+    match screen {
+        GateScreen::RecoveryKey(key) => card = card.child(recovery_key(key, f)),
+        GateScreen::Unlock => {
+            card = card.child(gate_field("gate-pass", &g.pass, "Passphrase", f, |s| {
+                &mut s.gate.pass
+            }));
+        }
+        GateScreen::Create | GateScreen::Recover => {
+            if *screen == GateScreen::Recover {
+                card = card.child(gate_field(
+                    "gate-recovery",
+                    &g.recovery,
+                    "Recovery key",
+                    f,
+                    |s| &mut s.gate.recovery,
+                ));
+            }
+            card = card
+                .child(gate_field("gate-pass", &g.pass, "New passphrase", f, |s| {
+                    &mut s.gate.pass
+                }))
+                .child(gate_field(
+                    "gate-confirm",
+                    &g.confirm,
+                    "Repeat passphrase",
+                    f,
+                    |s| &mut s.gate.confirm,
+                ));
+        }
+    }
+    if let Some(error) = &g.error {
+        card = card.child(
+            text(error.clone())
+                .key("gate-error")
+                .font(SMALL)
+                .color(f.red)
+                .wrap(),
+        );
+    }
+
+    let busy = g.busy.is_some();
+    card = card.child(
+        row()
+            .key("gate-submit")
+            .role("button")
+            .label(action)
+            .focusable(!busy)
+            .w_full()
+            .h(38.0)
+            .radius(8.0)
+            .center()
+            .fill(if busy { f.surface1 } else { f.mauve })
+            .hover_fill(if busy {
+                f.surface1
+            } else {
+                f.mauve.alpha(0.88)
+            })
+            .child(
+                text(if busy { working } else { action })
+                    .font(UI_MEDIUM)
+                    .color(if busy { f.subtext0 } else { f.base }),
+            )
+            .on_press(|s: &mut App, tx: &mut Tx| s.gate_submit(tx)),
+    );
+    let switch = match screen {
+        GateScreen::Unlock => Some(("Forgot your passphrase?", GateScreen::Recover)),
+        GateScreen::Recover => Some(("Back to unlocking", GateScreen::Unlock)),
+        GateScreen::Create | GateScreen::RecoveryKey(_) => None,
+    };
+    if let Some((label, to)) = switch {
+        card = card.child(
+            row()
+                .key("gate-switch")
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .h(24.0)
+                .center_y()
+                .cursor(rune::Cursor::Pointer)
+                .child(text(label).font(SMALL).color(f.overlay2))
+                .on_press(move |s: &mut App, tx: &mut Tx| s.gate_switch(to.clone(), tx)),
+        );
+    }
+    col()
+        .key("root")
+        .w_full()
+        .h_full()
+        .fill(f.base)
+        .px(20.0)
+        .center()
+        .child(card)
+}
+
+fn gate_field(
+    key: &str,
+    edit: &TextEdit,
+    label: &str,
+    f: &Flavor,
+    access: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+) -> El {
+    let mut input = text_input(edit, QUERY)
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .single_line()
+        .grow(1.0)
+        .color(f.text)
+        .caret_color(f.rosewater)
+        .selection_color(f.overlay2.alpha(0.3))
+        .placeholder(label.to_owned(), f.overlay0)
+        .on_edit(access)
+        .on_submit(|s: &mut App, tx: &mut Tx| s.gate_submit(tx));
+    if edit.is_secure() {
+        input = input.secure();
+    }
+    row()
+        .w_full()
+        .h(42.0)
+        .px(12.0)
+        .radius(8.0)
+        .center_y()
+        .fill(f.base)
+        .border(1.0, f.surface1)
+        .child(input)
+}
+
+fn recovery_key(key: &str, f: &Flavor) -> El {
+    let copied = key.to_owned();
+    col()
+        .w_full()
+        .gap(10.0)
+        .px(14.0)
+        .py(12.0)
+        .radius(8.0)
+        .fill(f.base)
+        .border(1.0, f.surface1)
+        .child(
+            text(key.to_owned())
+                .key("gate-recovery-key")
+                .font(RECOVERY_KEY)
+                .color(f.text)
+                .selectable(true)
+                .wrap(),
+        )
+        .child(
+            row()
+                .key("gate-copy")
+                .role("button")
+                .label("Copy recovery key")
+                .focusable(true)
+                .h(28.0)
+                .px(12.0)
+                .radius(7.0)
+                .center()
+                .fill(f.surface0)
+                .hover_fill(f.surface1)
+                .press_fill(f.surface2)
+                .child(text("Copy").font(UI).color(f.text))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.copy(copied.clone());
+                    s.show_toast("Copied recovery key", tx);
+                }),
         )
 }
 

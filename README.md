@@ -68,8 +68,11 @@ scripts/build-web.sh                                         # writes target/web
 python3 -m http.server 8000 -d target/web                    # then open http://localhost:8000
 ```
 
-The browser version keeps notes in IndexedDB. Floating, Reveal in Finder, the notes folder
-and running code blocks are desktop-only.
+The browser version keeps notes in IndexedDB, encrypted with a passphrase you choose on first
+visit and enter on every visit after (XChaCha20-Poly1305, with the key stretched by Argon2id).
+It also gives you a recovery key, shown once. Without the passphrase or the recovery key the
+notes can't be read, by anyone. Floating, Reveal in Finder, the notes folder and running code
+blocks are desktop-only.
 
 ## Where notes live
 
@@ -125,7 +128,9 @@ target/debug/markdown-note --list-scenes
 | `src/slash.rs` | The `/` block catalog, filtering and expansion |
 | `src/runner.rs` | Runs code blocks with the interpreter or compiler installed and collects their output |
 | `src/store.rs` | Notes on disk, written on a background thread |
-| `src/idb.rs` | The browser build's notes store, in IndexedDB |
+| `src/crypto.rs` | End-to-end encryption: the vault key, passphrase and recovery key, sealing notes |
+| `src/idb.rs` | The browser build's notes store, encrypted in IndexedDB |
+| `src/vault.rs` | Unlocking the browser's notes, and encrypting ones saved before encryption |
 | `src/sync.rs` | Syncing notes between devices: revisions and three-way merge (not wired up yet) |
 | `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |

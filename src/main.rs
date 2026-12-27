@@ -19,6 +19,7 @@ mod theme;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod vault;
 mod widgets;
 
 use rune::{AppSpec, ColorScheme, Key, KeyEvent, Titlebar, Tx};
@@ -27,7 +28,7 @@ use app::{App, Mode, Overlay};
 use ui::Action;
 
 fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !ev.mods.cmd {
+    if !ev.mods.cmd || s.gate.screen.is_some() {
         return false;
     }
     let shift = ev.mods.shift;

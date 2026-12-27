@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::time::{SystemTime, UNIX_EPOCH};
+use rune::time::{Instant, SystemTime, UNIX_EPOCH};
 use rune::{ColorScheme, TextEdit, Tx, WakeKey, Waker, WindowHandle};
 
 use crate::highlight::{self, Decorations};
@@ -13,9 +13,10 @@ use crate::live::{self, Live};
 use crate::rules::{self, Edit};
 use crate::runner::Run;
 use crate::slash::{self, Trigger};
-use crate::store::{self, Note, Settings, Store};
+use crate::store::{self, Gate, Note, Settings, Store};
 use crate::theme::{self, Flavor};
 use crate::ui;
+use crate::vault::{self, Opening};
 
 /// Floating windows, Finder, the notes folder and running code exist only in the desktop app.
 pub const DESKTOP: bool = cfg!(not(target_arch = "wasm32"));
@@ -147,8 +148,52 @@ pub struct SlashMenu {
 /// The projection with the revision, selection and theme it was made for.
 type LiveCache = (u64, (usize, usize), &'static str, Rc<Live>);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateScreen {
+    Create,
+    Unlock,
+    Recover,
+    /// A vault was just created: its recovery key, shown once.
+    RecoveryKey(String),
+}
+
+/// The passphrase screen shown before encrypted notes can be read.
+pub struct GateState {
+    /// `None` once the notes are open.
+    pub screen: Option<GateScreen>,
+    pub pass: TextEdit,
+    pub confirm: TextEdit,
+    pub recovery: TextEdit,
+    pub error: Option<String>,
+    /// Set when the passphrase is submitted; the slow unlock runs once a frame saying so has
+    /// had time to paint.
+    pub busy: Option<Instant>,
+}
+
+impl GateState {
+    fn new(screen: Option<GateScreen>) -> Self {
+        let secure = || {
+            let mut edit = TextEdit::new("");
+            edit.set_secure(true);
+            edit
+        };
+        Self {
+            screen,
+            pass: secure(),
+            confirm: secure(),
+            recovery: TextEdit::new(""),
+            error: None,
+            busy: None,
+        }
+    }
+}
+
+/// Long enough for the frame that says "Unlocking…" to reach the screen.
+const GATE_PAINT: Duration = Duration::from_millis(60);
+
 pub struct App {
     pub store: Option<Store>,
+    pub gate: GateState,
     pub loaded: bool,
     /// Headless scenes seed their own notes and ignore disk.
     pub demo: bool,
@@ -191,6 +236,7 @@ impl App {
         editor.focused = true;
         App {
             store: None,
+            gate: GateState::new(None),
             loaded: false,
             demo: false,
             notes: vec![NoteEntry {
@@ -670,7 +716,8 @@ impl App {
     }
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = self.poll_store() | self.math.changed();
+        let mut changed = self.poll_gate(tx);
+        changed |= self.poll_store() | self.math.changed();
         let web_modules = rune_kit::mermaid::web_ready_generation() + rune_kit::syntax::web_ready_generation();
         if web_modules != self.web_modules {
             self.web_modules = web_modules;
@@ -692,6 +739,112 @@ impl App {
             self.window_title = title;
         }
         changed
+    }
+
+    // ---- the passphrase gate ----------------------------------------------------------------
+
+    fn poll_gate(&mut self, tx: &mut Tx) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.gate.screen.is_none() {
+            if self.loaded {
+                return false;
+            }
+            let screen = match store.gate() {
+                Gate::Create => GateScreen::Create,
+                Gate::Unlock => GateScreen::Unlock,
+                Gate::Loading | Gate::Open => return false,
+            };
+            self.gate = GateState::new(Some(screen));
+            tx.focus("gate-pass", false);
+            return true;
+        }
+        let Some(since) = self.gate.busy else {
+            return false;
+        };
+        let waited = since.elapsed();
+        if waited < GATE_PAINT {
+            tx.wake_after(GATE_PAINT - waited);
+            return false;
+        }
+        self.finish_gate(tx);
+        true
+    }
+
+    pub fn gate_submit(&mut self, tx: &mut Tx) {
+        let g = &mut self.gate;
+        if g.busy.is_some() {
+            return;
+        }
+        g.error = match &g.screen {
+            None => return,
+            Some(GateScreen::RecoveryKey(_)) => {
+                self.close_gate(tx);
+                return;
+            }
+            Some(GateScreen::Unlock) if g.pass.text.is_empty() => return,
+            Some(GateScreen::Unlock) => None,
+            Some(GateScreen::Recover) if g.recovery.text.trim().is_empty() => {
+                Some("Enter your recovery key".into())
+            }
+            Some(GateScreen::Create | GateScreen::Recover) => {
+                vault::passphrase_problem(&g.pass.text, &g.confirm.text)
+            }
+        };
+        if g.error.is_none() {
+            g.busy = Some(Instant::now());
+            tx.wake_after(GATE_PAINT);
+        }
+    }
+
+    fn finish_gate(&mut self, tx: &mut Tx) {
+        let g = &mut self.gate;
+        g.busy = None;
+        let passphrase = g.pass.text.clone();
+        let opening = match &g.screen {
+            Some(GateScreen::Create) => Opening::Create(passphrase),
+            Some(GateScreen::Unlock) => Opening::Unlock(passphrase),
+            Some(GateScreen::Recover) => Opening::Recover {
+                key: g.recovery.text.clone(),
+                passphrase,
+            },
+            Some(GateScreen::RecoveryKey(_)) | None => return,
+        };
+        let opened = match &self.store {
+            Some(store) => store.open_vault(opening),
+            None => Ok(None),
+        };
+        match opened {
+            Ok(Some(key)) => self.gate = GateState::new(Some(GateScreen::RecoveryKey(key))),
+            Ok(None) => self.close_gate(tx),
+            Err(e) => {
+                let screen = self.gate.screen.take();
+                let recovery = std::mem::replace(&mut self.gate.recovery, TextEdit::new(""));
+                self.gate = GateState::new(screen);
+                self.gate.recovery = recovery;
+                self.gate.error = Some(e.to_string());
+                tx.focus("gate-pass", false);
+            }
+        }
+    }
+
+    pub fn gate_switch(&mut self, screen: GateScreen, tx: &mut Tx) {
+        if self.gate.busy.is_some() {
+            return;
+        }
+        let first = if screen == GateScreen::Recover {
+            "gate-recovery"
+        } else {
+            "gate-pass"
+        };
+        self.gate = GateState::new(Some(screen));
+        tx.focus(first, false);
+    }
+
+    fn close_gate(&mut self, tx: &mut Tx) {
+        self.gate = GateState::new(None);
+        tx.focus("editor", false);
     }
 
     // ---- running code -----------------------------------------------------------------------

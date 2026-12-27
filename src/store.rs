@@ -47,6 +47,16 @@ pub struct Settings {
     pub theme: String,
 }
 
+/// Whether the notes can be shown yet. Only the browser's notes are encrypted at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Loading,
+    /// No vault yet: a passphrase has to be chosen.
+    Create,
+    Unlock,
+    Open,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub notes: Vec<Note>,
@@ -286,6 +296,17 @@ impl Store {
             tx: None,
             loaded: Arc::new(Mutex::new(Some(Loaded { notes, settings }))),
         }
+    }
+
+    pub fn gate(&self) -> Gate {
+        Gate::Open
+    }
+
+    pub fn open_vault(
+        &self,
+        _: crate::vault::Opening,
+    ) -> Result<Option<String>, crate::crypto::Error> {
+        Ok(None)
     }
 
     pub fn take_loaded(&self) -> Option<Loaded> {
