@@ -425,6 +425,17 @@ impl Client {
         }
     }
 
+    /// Once notes from elsewhere arrive, this device's own starter note is only clutter: it never
+    /// left the device (see [`Client::pending`]), so it would linger here and nowhere else.
+    fn drop_welcome(&self, notes: &mut impl Notes, out: &mut Outcome) {
+        for (id, body) in notes.notes() {
+            if body == store::WELCOME && !self.engine.knows(&id) {
+                notes.apply(&id, Apply::Delete);
+                out.changed = true;
+            }
+        }
+    }
+
     fn ready(&mut self) {
         self.stage = Stage::Ready;
         self.want = true;
@@ -454,7 +465,8 @@ impl Client {
             return;
         }
         self.epoch = round.epoch;
-        let mut take = |client: &mut Client, change: Change| {
+        let mut arrived = false;
+        let mut take = |client: &mut Client, change: Change, arrived: &mut bool| {
             let id = change.id.clone();
             let local = notes.body(&id);
             let apply = client.engine.remote(change, local.as_deref());
@@ -464,22 +476,29 @@ impl Client {
                     out.conflicts += 1;
                     out.changed = true;
                 }
-                Apply::Set(_) | Apply::Delete => out.changed = true,
+                Apply::Set(_) => {
+                    *arrived = true;
+                    out.changed = true;
+                }
+                Apply::Delete => out.changed = true,
             }
             notes.apply(&id, apply);
         };
         for change in round.changes {
-            take(self, change);
+            take(self, change, &mut arrived);
         }
         self.engine.pulled(round.upto);
         for (push, reply) in pushes.iter().zip(round.replies) {
             match reply {
                 Reply::Accepted { rev } => self.engine.accepted(push, rev),
                 Reply::Stale(current) => {
-                    take(self, current);
+                    take(self, current, &mut arrived);
                     self.want = true;
                 }
             }
+        }
+        if arrived {
+            self.drop_welcome(notes, out);
         }
         if round.more {
             self.want = true;
@@ -709,9 +728,12 @@ mod e2e {
 
         let mut pairs = [(&mut web_client, &mut web), (&mut desk_client, &mut desk)];
         until(&mut pairs, "the browser claims the server and both devices have both notes", |p| {
-            p[0].1.notes.len() == 3 && p[1].1.notes.len() == 2
+            p.iter().all(|(_, d)| d.notes.contains_key("note-1") && d.notes.contains_key("note-2"))
         });
-        assert!(!pairs[1].1.notes.values().any(|b| b == store::WELCOME), "welcome notes stay home");
+        assert!(
+            pairs.iter().all(|(_, d)| d.notes.len() == 2 && !d.notes.values().any(|b| b == store::WELCOME)),
+            "the browser's untouched welcome note neither syncs nor lingers once other notes arrive"
+        );
 
         pairs[1].1.notes.insert("note-1".into(), "# Groceries\n\n- oat milk\n- eggs\n".into());
         pairs[1].0.touched(Instant::now());
