@@ -18,7 +18,8 @@ use rune::time::{SystemTime, UNIX_EPOCH};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
-use crate::crypto::{Cost, Error, Vault};
+use crate::crypto::{self, Cost, Error, Lock, Vault};
+use crate::passkey::Record;
 use crate::store::{self, Gate, Loaded, Settings};
 use crate::vault::{self, Data, Opening, Raw, Row, Write};
 
@@ -140,7 +141,7 @@ export async function mnLoad(done) {
         const notes = tx.objectStore('notes');
         const meta = tx.objectStore('meta');
         const lock = meta.get('lock');
-        let rows, settings, lockHex, sync;
+        let rows, settings, lockHex, sync, passkey;
         lock.onsuccess = () => {
             try {
                 if (unsaved) applyUnsaved(unsaved, notes, meta, lock.result);
@@ -151,6 +152,7 @@ export async function mnLoad(done) {
             settings = meta.get('settings');
             lockHex = meta.get('lock');
             sync = meta.get('sync');
+            passkey = meta.get('passkey');
         };
         await committed(tx);
         if (unsaved) localStorage.removeItem(UNSAVED);
@@ -163,9 +165,10 @@ export async function mnLoad(done) {
             null,
             sync.result ?? null,
             remote !== null,
+            local !== null ? passkey.result ?? null : null,
         );
     } catch (e) {
-        done([], null, null, String(e?.message ?? e), null, false);
+        done([], null, null, String(e?.message ?? e), null, false, null);
     }
 }
 
@@ -242,6 +245,15 @@ export function mnPutSync(data) {
         .catch(e => console.error('markdown-note: cannot save the sync state', e));
 }
 
+export function mnPutPasskey(record) {
+    if (stopped) return;
+    write(['meta'], tx => {
+        const meta = tx.objectStore('meta');
+        if (record) meta.put(record, 'passkey');
+        else meta.delete('passkey');
+    }).catch(e => console.error('markdown-note: cannot save the passkey', e));
+}
+
 export function mnStash() {
     if (stopped || (pending.size === 0 && pendingSettings === null && pendingOpen === null)) return;
     try {
@@ -273,6 +285,8 @@ extern "C" {
     fn js_put_settings(data: Uint8Array);
     #[wasm_bindgen(js_name = mnPutSync)]
     fn js_put_sync(data: Uint8Array);
+    #[wasm_bindgen(js_name = mnPutPasskey)]
+    fn js_put_passkey(record: JsValue);
     #[wasm_bindgen(js_name = mnStash)]
     fn js_stash();
     #[wasm_bindgen(js_name = mnError)]
@@ -318,6 +332,26 @@ fn decode_rows(rows: &JsValue) -> Vec<Row> {
         .collect()
 }
 
+fn decode_passkey(value: &JsValue) -> Option<Record> {
+    let field = |name: &str| bytes_of(&js_sys::Reflect::get(value, &name.into()).ok()?);
+    if !value.is_object() {
+        return None;
+    }
+    Some(Record {
+        id: field("id")?,
+        salt: field("salt")?,
+        wrapped: field("wrapped")?,
+    })
+}
+
+fn encode_passkey(record: &Record) -> JsValue {
+    let object = js_sys::Object::new();
+    for (name, bytes) in [("id", &record.id), ("salt", &record.salt), ("wrapped", &record.wrapped)] {
+        js_sys::Reflect::set(&object, &name.into(), &Uint8Array::from(&bytes[..])).ok();
+    }
+    object.into()
+}
+
 fn encode_writes(writes: &[Write]) -> Array {
     writes
         .iter()
@@ -357,6 +391,7 @@ enum Phase {
 struct Inner {
     phase: Phase,
     loaded: Option<Loaded>,
+    passkey: Option<Record>,
 }
 
 pub struct Store {
@@ -369,11 +404,19 @@ impl Store {
         let inner = Rc::new(RefCell::new(Inner {
             phase: Phase::Loading,
             loaded: None,
+            passkey: None,
         }));
         let slot = inner.clone();
         let done = Closure::once_into_js(
-            move |rows: JsValue, settings: JsValue, lock: JsValue, error: JsValue, sync: JsValue, from_server: JsValue| {
+            move |rows: JsValue,
+                  settings: JsValue,
+                  lock: JsValue,
+                  error: JsValue,
+                  sync: JsValue,
+                  from_server: JsValue,
+                  passkey: JsValue| {
                 let mut inner = slot.borrow_mut();
+                inner.passkey = decode_passkey(&passkey);
                 if let Some(error) = error.as_string() {
                     js_error(&format!("cannot open the notes database: {error}"));
                     inner.phase = Phase::Memory;
@@ -410,6 +453,7 @@ impl Store {
             inner: Rc::new(RefCell::new(Inner {
                 phase: Phase::Memory,
                 loaded: Some(Loaded { notes, settings, sync_state: None }),
+                passkey: None,
             })),
         }
     }
@@ -445,6 +489,30 @@ impl Store {
         };
         inner.loaded = Some(opened.loaded);
         Ok(opened.recovery_key)
+    }
+
+    /// The passkey this browser unlocks with, if one is set up.
+    pub fn passkey(&self) -> Option<Record> {
+        self.inner.borrow().passkey.clone()
+    }
+
+    /// Wraps the open vault's key under a passkey's secret and keeps it.
+    pub fn set_passkey(&self, id: Vec<u8>, salt: Vec<u8>, secret: &[u8]) -> Result<(), Error> {
+        let mut inner = self.inner.borrow_mut();
+        let Phase::Open { vault, lock, .. } = &inner.phase else {
+            return Err(Error::Damaged);
+        };
+        let secret: &[u8; crypto::KEY] = secret.try_into().map_err(|_| Error::WrongPasskey)?;
+        let wrapped = vault.wrap_for_passkey(&Lock::from_hex(lock)?, secret);
+        let record = Record { id, salt, wrapped };
+        js_put_passkey(encode_passkey(&record));
+        inner.passkey = Some(record);
+        Ok(())
+    }
+
+    pub fn forget_passkey(&self) {
+        self.inner.borrow_mut().passkey = None;
+        js_put_passkey(JsValue::NULL);
     }
 
     /// The open vault, for syncing.

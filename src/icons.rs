@@ -28,6 +28,7 @@ icon!(COPY, "copy", r#"<rect x="8" y="8" width="13" height="13" rx="2"/><path d=
 icon!(DUPLICATE, "duplicate", r#"<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-1-1.7V5a2 2 0 0 1 2-2h9.3A2 2 0 0 1 16 4"/><path d="M14.5 11.5v6M11.5 14.5h6"/>"#);
 icon!(FOLDER, "folder", r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#);
 icon!(SLASH, "slash", r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M14.5 7.5l-5 9"/>"#);
+icon!(FINGERPRINT, "fingerprint", r#"<path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/>"#);
 icon!(INFO, "info", r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#);
 icon!(PLAY, "play", r#"<path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1a.8.8 0 0 0-1.2.7z" fill="currentColor"/>"#);
 icon!(STOP, "stop", r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>"#);

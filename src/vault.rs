@@ -45,6 +45,8 @@ pub enum Opening {
     Create(String),
     Unlock(String),
     Recover { key: String, passphrase: String },
+    /// A passkey's PRF secret and the vault key wrapped under it.
+    Passkey { secret: Vec<u8>, wrapped: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,12 +94,10 @@ impl Raw {
                 (created.vault, Some(created.recovery_key), hex)
             }
             Opening::Unlock(passphrase) => {
-                let vault = Vault::unlock(&passphrase, &self.lock()?)?;
-                let hex = self.lock.clone().unwrap_or_default();
-                if self.lock_from_server {
-                    writes.push(Write::Lock { hex: hex.clone(), fresh: true });
-                }
-                (vault, None, hex)
+                self.reopened(Vault::unlock(&passphrase, &self.lock()?)?, &mut writes)
+            }
+            Opening::Passkey { secret, wrapped } => {
+                self.reopened(Vault::from_passkey(&secret, &self.lock()?, &wrapped)?, &mut writes)
             }
             Opening::Recover { key, passphrase } => {
                 let lock = self.lock()?;
@@ -203,6 +203,15 @@ impl Raw {
             recovery_key,
             problems,
         })
+    }
+
+    /// A vault opened with the stored lock, kept if it came from the server.
+    fn reopened(&self, vault: Vault, writes: &mut Vec<Write>) -> (Vault, Option<String>, String) {
+        let hex = self.lock.clone().unwrap_or_default();
+        if self.lock_from_server {
+            writes.push(Write::Lock { hex: hex.clone(), fresh: true });
+        }
+        (vault, None, hex)
     }
 
     fn lock(&self) -> Result<Lock, Error> {
@@ -421,6 +430,23 @@ mod tests {
         assert_eq!(joined.vault.auth_token(), created.vault.auth_token());
         assert!(matches!(&joined.writes[0], Write::Lock { hex, fresh: true } if *hex == created.lock));
         assert!(!joined.relocked);
+    }
+
+    #[test]
+    fn a_passkey_opens_the_vault() {
+        let created = Raw::default().open(Opening::Create(PASS.into()), Cost::TEST).unwrap();
+        let raw = commit(Raw::default(), &created.writes);
+        let opened = raw.open(Opening::Unlock(PASS.into()), Cost::TEST).unwrap();
+        let lock = Lock::from_hex(&opened.lock).unwrap();
+        let secret = [7u8; crate::crypto::KEY];
+        let wrapped = opened.vault.wrap_for_passkey(&lock, &secret);
+        let again = raw
+            .open(Opening::Passkey { secret: secret.to_vec(), wrapped: wrapped.clone() }, Cost::TEST)
+            .unwrap();
+        assert_eq!(again.vault.auth_token(), opened.vault.auth_token());
+        assert_eq!(again.loaded.notes.len(), opened.loaded.notes.len());
+        let wrong = raw.open(Opening::Passkey { secret: vec![8; crate::crypto::KEY], wrapped }, Cost::TEST);
+        assert_eq!(wrong.err(), Some(Error::WrongPasskey));
     }
 
     #[test]

@@ -18,13 +18,14 @@ const SEALED_VERSION: u8 = 1;
 const LOCK_VERSION: u8 = 1;
 const NONCE: usize = 24;
 const TAG: usize = 16;
-const KEY: usize = 32;
+pub const KEY: usize = 32;
 const SALT: usize = 16;
 const WRAPPED: usize = 1 + NONCE + KEY + TAG;
 const LOCK_LEN: usize = 1 + 12 + SALT + 2 * WRAPPED;
 /// Plaintexts are padded to a multiple of this so ciphertext sizes say little about the note.
 const PAD: usize = 512;
 const WRAP_AAD: &[u8] = b"markdown-note vault key";
+const PASSKEY_AAD: &[u8] = b"markdown-note passkey";
 
 /// Floors on costs read from a lock, so whoever stores it can't weaken the passphrase's stretch.
 const MIN_M_KIB: u32 = if cfg!(test) { 64 } else { 19 * 1024 };
@@ -38,6 +39,8 @@ const MAX_P: u32 = 16;
 pub enum Error {
     WrongPassphrase,
     WrongRecoveryKey,
+    /// The passkey's secret doesn't open the vault this browser now holds.
+    WrongPasskey,
     /// The data was tampered with, truncated, or sealed under another vault.
     Damaged,
     /// Written by a newer version of the app.
@@ -49,6 +52,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::WrongPassphrase => "Wrong passphrase",
             Self::WrongRecoveryKey => "Wrong recovery key",
+            Self::WrongPasskey => "Touch ID didn't unlock these notes. Use your passphrase.",
             Self::Damaged => "The encrypted data is damaged",
             Self::Unsupported => "Encrypted by a newer version of Markdown Note",
         })
@@ -215,6 +219,21 @@ impl Vault {
         }
     }
 
+    /// The vault key wrapped under a passkey's PRF secret, so a browser can unlock without the
+    /// passphrase. Bound to `lock`'s recovery wrap, which every relock keeps, so it still opens
+    /// after a passphrase change but not a different vault.
+    pub fn wrap_for_passkey(&self, lock: &Lock, secret: &[u8; KEY]) -> Vec<u8> {
+        seal_with(&passkey_kek(secret), &passkey_aad(lock), &self.key)
+    }
+
+    pub fn from_passkey(secret: &[u8], lock: &Lock, wrapped: &[u8]) -> Result<Self, Error> {
+        let secret: &[u8; KEY] = secret.try_into().map_err(|_| Error::WrongPasskey)?;
+        open_with(&passkey_kek(secret), &passkey_aad(lock), wrapped)
+            .and_then(|key| key.try_into().map_err(|_| Error::Damaged))
+            .map(Self::from_key)
+            .map_err(|e| if e == Error::Damaged { Error::WrongPasskey } else { e })
+    }
+
     /// The vault key itself, for the desktop's Keychain. Nothing else may store it.
     pub fn export_key(&self) -> [u8; KEY] {
         self.key
@@ -326,6 +345,14 @@ fn stretch(passphrase: &str, salt: &[u8; SALT], cost: Cost) -> Result<[u8; KEY],
 
 fn recovery_kek(recovery: &[u8; KEY]) -> [u8; KEY] {
     derive(recovery, b"mn recovery v1", b"")
+}
+
+fn passkey_kek(secret: &[u8; KEY]) -> [u8; KEY] {
+    derive(secret, b"mn passkey v1", b"")
+}
+
+fn passkey_aad(lock: &Lock) -> Vec<u8> {
+    [PASSKEY_AAD, &lock.by_recovery[..]].concat()
 }
 
 /// Binds the stretch parameters to the wrapped key, so a lock with altered ones won't open.
@@ -622,6 +649,20 @@ mod tests {
         assert_eq!(again.auth_token(), vault.auth_token());
         assert_eq!(again.blind("a"), vault.blind("a"));
         assert_eq!(Vault::import_key(&[1, 2, 3]).unwrap_err(), Error::Damaged);
+    }
+
+    #[test]
+    fn a_passkey_secret_opens_the_vault_across_relocks() {
+        let c = created();
+        let secret = random::<KEY>();
+        let wrapped = c.vault.wrap_for_passkey(&c.lock, &secret);
+        let relocked = c.vault.relock(&c.lock, "another passphrase", Cost::TEST);
+        let again = Vault::from_passkey(&secret, &relocked, &wrapped).unwrap();
+        assert_eq!(again.auth_token(), c.vault.auth_token());
+
+        assert_eq!(Vault::from_passkey(&random::<KEY>(), &c.lock, &wrapped).unwrap_err(), Error::WrongPasskey);
+        let other = created();
+        assert_eq!(Vault::from_passkey(&secret, &other.lock, &wrapped).unwrap_err(), Error::WrongPasskey);
     }
 
     #[test]

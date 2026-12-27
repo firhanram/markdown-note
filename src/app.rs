@@ -232,6 +232,8 @@ pub struct App {
     sync_state: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub link: crate::link::Link,
+    #[cfg(target_arch = "wasm32")]
+    pub passkey: crate::passkey::Passkey,
 }
 
 pub fn now_unix() -> u64 {
@@ -279,6 +281,8 @@ impl App {
             sync_state: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: crate::link::Link::default(),
+            #[cfg(target_arch = "wasm32")]
+            passkey: crate::passkey::Passkey::default(),
         }
     }
 
@@ -740,6 +744,10 @@ impl App {
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.poll_gate(tx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            changed |= self.poll_passkey(tx);
+        }
         changed |= self.poll_store() | self.math.changed();
         let web_modules = rune_kit::mermaid::web_ready_generation() + rune_kit::syntax::web_ready_generation();
         if web_modules != self.web_modules {
@@ -782,6 +790,12 @@ impl App {
             };
             self.gate = GateState::new(Some(screen));
             tx.focus("gate-pass", false);
+            // Chrome shows Touch ID without a click; Safari refuses quietly and the button stays.
+            #[cfg(target_arch = "wasm32")]
+            if !self.passkey.tried {
+                self.passkey.tried = true;
+                self.passkey_unlock();
+            }
             return true;
         }
         let Some(since) = self.gate.busy else {
@@ -869,6 +883,139 @@ impl App {
     fn close_gate(&mut self, tx: &mut Tx) {
         self.gate = GateState::new(None);
         tx.focus("editor", false);
+    }
+
+    // ---- Touch ID (browser only) ------------------------------------------------------------
+
+    /// Asks for Touch ID to unlock, when this browser has a passkey set up.
+    #[cfg(target_arch = "wasm32")]
+    pub fn passkey_unlock(&mut self) {
+        let (Some(store), Some(waker)) = (&self.store, &self.waker) else { return };
+        let Some(record) = store.passkey() else { return };
+        if self.passkey.busy().is_some() || self.gate.busy.is_some() {
+            return;
+        }
+        self.gate.error = None;
+        let request = crate::passkey::get(&record.id, &record.salt, waker.clone());
+        self.passkey.start(crate::passkey::Purpose::Unlock, request);
+    }
+
+    /// The command palette's Touch ID action, when this browser could have one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn touch_id_title(&self) -> Option<&'static str> {
+        if self.store.as_ref().is_some_and(|store| store.passkey().is_some()) {
+            Some("Turn Off Touch ID Unlock")
+        } else if self.passkey.available != Some(true) {
+            None
+        } else if self.passkey.unconfirmed.is_some() {
+            Some("Finish Turning On Touch ID Unlock")
+        } else {
+            Some("Turn On Touch ID Unlock")
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn touch_id_title(&self) -> Option<&'static str> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn toggle_touch_id(&mut self, _: &mut Tx) {}
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn toggle_touch_id(&mut self, tx: &mut Tx) {
+        self.close_overlay(tx);
+        if self.store.as_ref().is_some_and(|store| store.passkey().is_some()) {
+            self.passkey_off(tx);
+        } else {
+            self.passkey_on();
+        }
+    }
+
+    /// Makes a passkey for unlocking this browser, or finishes one that needs a second press.
+    /// Runs from a press so the browser sees a user gesture.
+    #[cfg(target_arch = "wasm32")]
+    fn passkey_on(&mut self) {
+        let Some(waker) = self.waker.clone() else { return };
+        if self.passkey.busy().is_some() {
+            return;
+        }
+        let (salt, request) = match &self.passkey.unconfirmed {
+            Some((id, salt)) => (salt.clone(), crate::passkey::get(id, salt, waker)),
+            None => {
+                let salt = crate::passkey::new_salt();
+                let request = crate::passkey::create(&salt, waker);
+                (salt, request)
+            }
+        };
+        self.passkey.start(crate::passkey::Purpose::Enroll { salt }, request);
+    }
+
+    /// Stops unlocking with Touch ID here and asks the passkey provider to delete the passkey.
+    #[cfg(target_arch = "wasm32")]
+    fn passkey_off(&mut self, tx: &mut Tx) {
+        if let Some(store) = &self.store
+            && let Some(record) = store.passkey()
+        {
+            crate::passkey::forget(&record.id);
+            store.forget_passkey();
+        }
+        if let Some((id, _)) = self.passkey.unconfirmed.take() {
+            crate::passkey::forget(&id);
+        }
+        self.show_toast("Touch ID unlock turned off", tx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_passkey(&mut self, tx: &mut Tx) -> bool {
+        use crate::passkey::{Outcome, Purpose};
+        if let Some(waker) = &self.waker {
+            self.passkey.probe(waker.clone());
+        }
+        let (done, probed) = self.passkey.take();
+        let (Some((purpose, outcome)), Some(store)) = (done, &self.store) else { return probed };
+        match purpose {
+            Purpose::Unlock if self.gate.screen != Some(GateScreen::Unlock) => {}
+            Purpose::Unlock => match outcome {
+                Outcome::Secret { secret, .. } => {
+                    let Some(record) = store.passkey() else { return true };
+                    match store.open_vault(Opening::Passkey { secret, wrapped: record.wrapped }) {
+                        Ok(_) => self.close_gate(tx),
+                        Err(e) => {
+                            if e == crate::crypto::Error::WrongPasskey {
+                                crate::passkey::forget(&record.id);
+                                store.forget_passkey();
+                            }
+                            self.gate.error = Some(e.to_string());
+                        }
+                    }
+                }
+                Outcome::Cancelled | Outcome::Confirm { .. } => {}
+                Outcome::Unsupported => {
+                    self.gate.error = Some("This passkey can't unlock notes. Use your passphrase.".into());
+                }
+                Outcome::Failed(why) => self.gate.error = Some(format!("Touch ID didn't work: {why}")),
+            },
+            Purpose::Enroll { salt } => match outcome {
+                Outcome::Secret { id, secret } => {
+                    self.passkey.unconfirmed = None;
+                    match store.set_passkey(id, salt, &secret) {
+                        Ok(()) => self.show_toast("Touch ID unlock is on", tx),
+                        Err(e) => self.show_toast(&format!("Couldn't turn on Touch ID unlock: {e}"), tx),
+                    }
+                }
+                Outcome::Confirm { id } => {
+                    self.passkey.unconfirmed = Some((id, salt));
+                    self.show_toast("Passkey saved. Run Finish Turning On Touch ID Unlock to finish.", tx);
+                }
+                Outcome::Cancelled => {}
+                Outcome::Unsupported => {
+                    self.show_toast("This browser or passkey provider can't unlock notes with Touch ID", tx);
+                }
+                Outcome::Failed(why) => self.show_toast(&format!("Touch ID didn't work: {why}"), tx),
+            },
+        }
+        true
     }
 
     // ---- sync ---------------------------------------------------------------------------------

@@ -246,6 +246,11 @@ fn gate(s: &App, screen: &GateScreen, f: &Flavor) -> El {
             "",
         ),
     };
+    let intro = if *screen == GateScreen::Unlock && touch_id_offered(s) {
+        "Use Touch ID or your passphrase to decrypt the notes saved in this browser."
+    } else {
+        intro
+    };
     let mut card = col()
         .key("gate")
         .role("dialog")
@@ -264,6 +269,9 @@ fn gate(s: &App, screen: &GateScreen, f: &Flavor) -> El {
     match screen {
         GateScreen::RecoveryKey(key) => card = card.child(recovery_key(key, f)),
         GateScreen::Unlock => {
+            if let Some(button) = touch_id_button(s, f) {
+                card = card.child(button);
+            }
             card = card.child(gate_field("gate-pass", &g.pass, "Passphrase", f, |s| {
                 &mut s.gate.pass
             }));
@@ -302,27 +310,10 @@ fn gate(s: &App, screen: &GateScreen, f: &Flavor) -> El {
     }
 
     let busy = g.busy.is_some();
+    let primary = !(*screen == GateScreen::Unlock && touch_id_offered(s));
     card = card.child(
-        row()
-            .key("gate-submit")
-            .role("button")
+        gate_button("gate-submit", if busy { working } else { action }, busy, primary, f)
             .label(action)
-            .focusable(!busy)
-            .w_full()
-            .h(38.0)
-            .radius(8.0)
-            .center()
-            .fill(if busy { f.surface1 } else { f.mauve })
-            .hover_fill(if busy {
-                f.surface1
-            } else {
-                f.mauve.alpha(0.88)
-            })
-            .child(
-                text(if busy { working } else { action })
-                    .font(UI_MEDIUM)
-                    .color(if busy { f.subtext0 } else { f.base }),
-            )
             .on_press(|s: &mut App, tx: &mut Tx| s.gate_submit(tx)),
     );
     let switch = match screen {
@@ -352,6 +343,55 @@ fn gate(s: &App, screen: &GateScreen, f: &Flavor) -> El {
         .px(20.0)
         .center()
         .child(card)
+}
+
+fn gate_button(key: &str, label: &str, busy: bool, primary: bool, f: &Flavor) -> El {
+    let (fill, hover, ink) = match (busy, primary) {
+        (true, _) => (f.surface1, f.surface1, f.subtext0),
+        (false, true) => (f.mauve, f.mauve.alpha(0.88), f.base),
+        (false, false) => (f.surface0, f.surface1, f.text),
+    };
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(!busy)
+        .w_full()
+        .h(38.0)
+        .radius(8.0)
+        .center()
+        .fill(fill)
+        .hover_fill(hover)
+        .child(text(label.to_owned()).font(UI_MEDIUM).color(ink))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn touch_id_offered(s: &App) -> bool {
+    s.store.as_ref().is_some_and(|store| store.passkey().is_some())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn touch_id_offered(_: &App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn touch_id_button(s: &App, f: &Flavor) -> Option<El> {
+    if !touch_id_offered(s) {
+        return None;
+    }
+    let waiting = s.passkey.busy() == Some(&crate::passkey::Purpose::Unlock);
+    let label = if waiting { "Waiting for Touch ID…" } else { "Unlock with Touch ID" };
+    Some(
+        gate_button("gate-touch-id", label, waiting, true, f)
+            .label("Unlock with Touch ID")
+            .on_press(|s: &mut App, _: &mut Tx| s.passkey_unlock()),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn touch_id_button(_: &App, _: &Flavor) -> Option<El> {
+    None
 }
 
 fn gate_field(
@@ -1132,6 +1172,7 @@ pub enum Action {
     CopyMarkdown,
     Reveal,
     Delete,
+    TouchId,
 }
 
 struct ActionInfo {
@@ -1155,6 +1196,7 @@ const ACTIONS: &[ActionInfo] = &[
     ActionInfo { action: Action::CopyMarkdown, title: "Copy Note as Markdown", icon: &icons::COPY, keys: &["⇧", "⌘", "C"], section: 2 },
     ActionInfo { action: Action::Reveal, title: "Reveal in Finder", icon: &icons::FOLDER, keys: &["⇧", "⌘", "R"], section: 2 },
     ActionInfo { action: Action::Delete, title: "Delete Note", icon: &icons::TRASH, keys: &["⇧", "⌘", "⌫"], section: 2 },
+    ActionInfo { action: Action::TouchId, title: "Touch ID Unlock", icon: &icons::FINGERPRINT, keys: &[], section: 3 },
 ];
 
 fn fuzzy(hay: &str, needle: &str) -> bool {
@@ -1162,16 +1204,26 @@ fn fuzzy(hay: &str, needle: &str) -> bool {
     needle.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|n| chars.any(|h| h == n))
 }
 
-fn palette_matches(query: &str) -> Vec<&'static ActionInfo> {
+fn action_title(s: &App, a: &ActionInfo) -> &'static str {
+    match a.action {
+        Action::ToggleFloat if s.settings.floating => "Stop Floating",
+        Action::ToggleFloat => "Float on Top",
+        Action::TouchId => s.touch_id_title().unwrap_or(a.title),
+        _ => a.title,
+    }
+}
+
+fn palette_matches(s: &App, query: &str) -> Vec<&'static ActionInfo> {
     let q = query.trim();
     let mut out: Vec<&ActionInfo> = ACTIONS
         .iter()
         .filter(|a| app::DESKTOP || !matches!(a.action, Action::ToggleFloat | Action::Reveal))
-        .filter(|a| q.is_empty() || fuzzy(a.title, q))
+        .filter(|a| a.action != Action::TouchId || s.touch_id_title().is_some())
+        .filter(|a| q.is_empty() || fuzzy(a.title, q) || fuzzy(action_title(s, a), q))
         .collect();
     if !q.is_empty() {
         let ql = q.to_lowercase();
-        out.sort_by_key(|a| !a.title.to_lowercase().contains(&ql));
+        out.sort_by_key(|a| ![a.title, action_title(s, a)].iter().any(|t| t.to_lowercase().contains(&ql)));
     }
     out
 }
@@ -1192,6 +1244,7 @@ pub fn run_action(s: &mut App, action: Action, tx: &mut Tx) {
         Action::Read => s.set_mode(Mode::Read, tx),
         Action::CopyMarkdown => s.copy_markdown(tx),
         Action::Reveal => s.reveal(tx),
+        Action::TouchId => s.toggle_touch_id(tx),
         Action::Delete => {
             let id = s.current_note().id.clone();
             s.close_overlay(tx);
@@ -1203,7 +1256,7 @@ pub fn run_action(s: &mut App, action: Action, tx: &mut Tx) {
 impl App {
     fn overlay_len(&self) -> usize {
         match self.overlay {
-            Overlay::Palette => palette_matches(&self.query.text).len(),
+            Overlay::Palette => palette_matches(self, &self.query.text).len(),
             Overlay::Browse => self.browse_list().len(),
             Overlay::None => 0,
         }
@@ -1221,7 +1274,7 @@ impl App {
     fn overlay_activate(&mut self, tx: &mut Tx) {
         match self.overlay {
             Overlay::Palette => {
-                if let Some(a) = palette_matches(&self.query.text).get(self.picked) {
+                if let Some(a) = palette_matches(self, &self.query.text).get(self.picked) {
                     run_action(self, a.action, tx);
                 }
             }
@@ -1237,7 +1290,7 @@ impl App {
 }
 
 fn palette(s: &App, f: &Flavor) -> El {
-    let matches = palette_matches(&s.query.text);
+    let matches = palette_matches(s, &s.query.text);
     let mut list = col().key("overlay-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default()).py(6.0);
     let mut last = None;
     for (i, a) in matches.iter().enumerate() {
@@ -1246,11 +1299,7 @@ fn palette(s: &App, f: &Flavor) -> El {
         }
         last = Some(a.section);
         let on = i == s.picked;
-        let title = match a.action {
-            Action::ToggleFloat if s.settings.floating => "Stop Floating",
-            Action::ToggleFloat => "Float on Top",
-            _ => a.title,
-        };
+        let title = action_title(s, a);
         let action = a.action;
         list = list.child(
             row()
@@ -1628,6 +1677,7 @@ fn settings_page(s: &App, f: &Flavor) -> El {
             .child(section("settings-notes", "Notes", group(notes, f), f));
     }
     sections = sections.child(section("settings-sync", "Sync", group(sync_setting(s, f), f), f));
+
     let body = col()
         .key("settings")
         .w_full()
