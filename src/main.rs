@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod crypto;
 mod demo;
 mod highlight;
 mod icons;
