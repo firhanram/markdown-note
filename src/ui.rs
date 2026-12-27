@@ -5,12 +5,12 @@ use rune::{
     Align, Color, ColorScheme, Cx, El, Icon, InputPress, Key, KeyEvent, ScrollSpec, SharedWindowSpec, Side,
     TextStyle, Titlebar, Tx, col, el, icon, row, spacer, text, text_input,
 };
-use rune_kit::{Markdown, Switch};
+use rune_kit::{Kit, Markdown, Switch};
 
 use crate::app::{self, App, Mode, Overlay};
 use crate::highlight::BODY_SIZE;
 use crate::icons;
-use crate::live::{BlockKind, Runnable};
+use crate::live::{self, BlockKind, Callout, Runnable};
 use crate::rules;
 use crate::runner::Status;
 use crate::slash::{self, Group};
@@ -604,15 +604,7 @@ fn preview(s: &App, f: &Flavor) -> El {
             .items_center()
             .child(text("Nothing to preview yet").font(UI).color(f.overlay1))
     } else {
-        Markdown::new(s.editor.text.clone())
-            .key("preview-md")
-            .style(theme::markdown_style(f))
-            .selectable(true)
-            .on_task_tx(|s: &mut App, _: &str, offset: usize, checked: bool, tx: &mut Tx| {
-                s.set_task(offset, checked);
-                s.schedule_save(tx);
-            })
-            .build(&k)
+        read_blocks(&s.editor.text, f, &k)
     };
     col()
         .key("preview-scroll")
@@ -621,6 +613,67 @@ fn preview(s: &App, f: &Flavor) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(col().w_full().max_w(860.0).self_center().px(30.0).pt(8.0).pb(32.0).child(content))
+}
+
+/// The note as Markdown, with callouts drawn by the app: the Markdown widget shows them as
+/// plain quotes. `base` maps the widget's task offsets back into the note.
+fn read_markdown(key: String, src: &str, f: &Flavor, k: &Kit, base: impl Fn(usize) -> usize + 'static) -> El {
+    Markdown::new(src.to_owned())
+        .key(key)
+        .style(theme::markdown_style(f))
+        .selectable(true)
+        .on_task_tx(move |s: &mut App, _: &str, offset: usize, checked: bool, tx: &mut Tx| {
+            s.set_task(base(offset), checked);
+            s.schedule_save(tx);
+        })
+        .build(k)
+}
+
+fn read_blocks(text: &str, f: &Flavor, k: &Kit) -> El {
+    let callouts = live::callouts(text, f);
+    if callouts.is_empty() {
+        return read_markdown("preview-md".into(), text, f, k, |at| at);
+    }
+    let mut doc = col().key("preview-blocks").w_full().gap(READ_BLOCK_GAP);
+    let mut parts = 0;
+    let mut part = |doc: El, from: usize, to: usize| {
+        let src = &text[from..to];
+        if src.trim().is_empty() {
+            return doc;
+        }
+        let key = if parts == 0 { "preview-md".to_owned() } else { format!("preview-md-{parts}") };
+        parts += 1;
+        doc.child(read_markdown(key, src, f, k, move |o| from + o))
+    };
+    let mut at = 0;
+    for (i, c) in callouts.into_iter().enumerate() {
+        doc = part(doc, at, c.source.start);
+        at = c.source.end;
+        doc = doc.child(read_callout(i, c, f, k));
+    }
+    part(doc, at, text.len())
+}
+
+const READ_BLOCK_GAP: f32 = 14.0;
+
+fn read_callout(i: usize, c: Callout, f: &Flavor, k: &Kit) -> El {
+    let title = TextStyle { weight: 650.0, ..theme::markdown_style(f).body_text_style() };
+    let mut card = col()
+        .key(format!("preview-callout-{i}"))
+        .role("note")
+        .label(c.title.clone())
+        .w_full()
+        .gap(4.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(8.0)
+        .fill(c.color.alpha(0.12))
+        .child(text(format!("{} {}", c.icon, c.title)).font(title).color(c.color).wrap());
+    if !c.body.trim().is_empty() {
+        let body = c.body.clone();
+        card = card.child(read_markdown(format!("preview-callout-body-{i}"), &body, f, k, move |o| c.note_offset(o)));
+    }
+    card
 }
 
 // ---- slash menu ------------------------------------------------------------------------------

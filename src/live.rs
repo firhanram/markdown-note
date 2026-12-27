@@ -665,6 +665,84 @@ const CALLOUTS: [(&str, &str, &str); 5] = [
     ("CAUTION", "⛔", "Caution"),
 ];
 
+fn callout_color(f: &Flavor, idx: usize) -> Color {
+    [f.blue, f.green, f.mauve, f.yellow, f.red][idx]
+}
+
+/// A top-level GitHub callout (`> [!TIP]`), for views that draw callouts themselves because the
+/// Markdown widget renders them as plain quotes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Callout {
+    /// The whole quote in the note, without its final line break.
+    pub source: Range<usize>,
+    pub icon: &'static str,
+    /// The text after the tag, or the kind's name ("Tip").
+    pub title: String,
+    pub color: Color,
+    /// The lines after the tag with one level of `>` removed.
+    pub body: String,
+    /// Where each line of `body` starts: (offset in `body`, offset in the note).
+    pub lines: Vec<(usize, usize)>,
+}
+
+impl Callout {
+    /// The note offset of `at` in [`Callout::body`].
+    pub fn note_offset(&self, at: usize) -> usize {
+        let k = self.lines.partition_point(|&(b, _)| b <= at);
+        self.lines.get(k.wrapping_sub(1)).map_or(self.source.start, |&(b, n)| n + (at - b))
+    }
+}
+
+/// The `>` of a quote line and the byte after its optional space, when the line opens a quote.
+fn quote_mark(b: &[u8], ls: usize, le: usize) -> Option<usize> {
+    let lead = skip_ws(b, ls, le);
+    if lead - ls > 3 || lead >= le || b[lead] != b'>' {
+        return None;
+    }
+    let c = lead + 1;
+    Some(if c < le && (b[c] == b' ' || b[c] == b'\t') { c + 1 } else { c })
+}
+
+/// Callouts outside code blocks and front matter, in order.
+pub fn callouts(src: &str, f: &Flavor) -> Vec<Callout> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut pos = front_matter_end(b).map_or(0, |(_, _, e)| next_line_start(b, e));
+    while pos < b.len() {
+        let le = line_end(b, pos);
+        if let Some(open) = fence_open(b, pos, le) {
+            pos = fence_close(b, next_line_start(b, le), open.ch, open.n).map_or(b.len(), |(_, _, e)| next_line_start(b, e));
+            continue;
+        }
+        let tag = quote_mark(b, pos, le).and_then(|c| callout_tag(b, skip_ws(b, c, le), le));
+        let Some((close, idx)) = tag else {
+            pos = next_line_start(b, le);
+            continue;
+        };
+        let (_, icon, label) = CALLOUTS[idx];
+        let mut after = close;
+        if after < le && (b[after] == b'+' || b[after] == b'-') {
+            after += 1;
+        }
+        let t = skip_ws(b, after, le);
+        let title = if t < le { src[t..trim_end(b, t, le)].to_string() } else { label.to_string() };
+        let (start, mut end) = (pos, le);
+        let (mut body, mut lines) = (String::new(), Vec::new());
+        pos = next_line_start(b, le);
+        while pos < b.len() {
+            let le = line_end(b, pos);
+            let Some(c) = quote_mark(b, pos, le) else { break };
+            lines.push((body.len(), c));
+            body.push_str(&src[c..le]);
+            body.push('\n');
+            end = le;
+            pos = next_line_start(b, le);
+        }
+        out.push(Callout { source: start..end, icon, title, color: callout_color(f, idx), body, lines });
+    }
+    out
+}
+
 /// A GitHub callout tag `[!TYPE]` at `at`: (byte after `]`, index into [`CALLOUTS`]).
 fn callout_tag(b: &[u8], at: usize, le: usize) -> Option<(usize, usize)> {
     if !b[at..le].starts_with(b"[!") {
@@ -829,8 +907,7 @@ impl Projector<'_> {
     }
 
     fn callout_color(&self, idx: usize) -> Color {
-        let f = self.f;
-        [f.blue, f.green, f.mauve, f.yellow, f.red][idx]
+        callout_color(self.f, idx)
     }
 
     fn list_level(&mut self, indent: usize) -> usize {
@@ -1839,6 +1916,30 @@ mod tests {
         assert_eq!(s.weight, Some(CALLOUT_WEIGHT));
         let plain = "> [!BOGUS]\n> x";
         assert_eq!(view(plain, &proj(plain, 0)), "[!BOGUS]\nx");
+    }
+
+    #[test]
+    fn callouts_found_outside_code() {
+        let f = fl();
+        let src = "# T\n\n> [!TIP]\n> one\n>\n> > nested\nafter\n\n```\n> [!NOTE]\n```\n> [!warning]- Mind the gap\n> x";
+        let c = callouts(src, f);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].icon, c[0].title.as_str(), c[0].color), ("✓", "Tip", f.green));
+        assert_eq!(c[0].body, "one\n\n> nested\n");
+        assert_eq!(&src[c[0].source.clone()], "> [!TIP]\n> one\n>\n> > nested");
+        assert_eq!(c[1].title, "Mind the gap");
+        assert_eq!(c[1].body, "x\n");
+        assert!(callouts("> [!BOGUS]\n> x\n> > [!NOTE]", f).is_empty());
+    }
+
+    #[test]
+    fn callout_body_offsets_map_into_the_note() {
+        let src = "> [!TIP]\n> - [ ] a\n>   - [ ] b\n";
+        let c = &callouts(src, fl())[0];
+        for task in ["[ ] a", "[ ] b"] {
+            let at = c.body.find(task).unwrap();
+            assert_eq!(&src[c.note_offset(at)..][..task.len()], task);
+        }
     }
 
     #[test]

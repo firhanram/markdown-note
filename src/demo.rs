@@ -7,6 +7,7 @@ use crate::store;
 const DOCKER: &str = "# Docker\n\nRun a container:\n\n```sh\ndocker run --rm -it -p 8080:80 nginx\n```\n\n- [x] Install Docker\n- [ ] Learn compose\n";
 const SHELL: &str = "# Shell Commands\n\n| Command | Does |\n| --- | --- |\n| `ls -la` | list files |\n| `grep -rn` | search |\n";
 const SCRIPTS: &str = "# Scratchpad\n\nTotals for the trip:\n\n```ts\ntype Item = { name: string; cost: number };\nconst items: Item[] = [\n  { name: \"train\", cost: 42 },\n  { name: \"hotel\", cost: 180 },\n];\nconst total = items.reduce((sum, i) => sum + i.cost, 0);\nconsole.log(\"total:\", total);\nconsole.table(items);\n```\n\nAnd one that fails:\n\n```js\nconsole.log(\"before\");\nthrow new Error(\"nope\");\n```\n\n```js\nconsole.log(\"not run yet\");\n```\n";
+const CALLOUTS: &str = "# Trip notes\n\n> [!NOTE]\n> The train leaves at **9:40**.\n\n> [!TIP] Pack light\n> - [ ] Charger\n> - [x] Passport\n\n> [!WARNING]\n> The museum is closed on Mondays.\n\nA plain quote stays a quote:\n\n> Travel is the only thing you buy that makes you richer.\n";
 const IDEAS: &str = "## Weekend ideas\n\n1. Hike the ridge trail\n2. Try the **new** ramen place\n3. Finish *the book*\n";
 
 fn seed(s: &mut App) {
@@ -52,6 +53,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("read", |s| {
         seed(s);
+        s.mode = Mode::Read;
+    }),
+    ("read-callouts", |s| {
+        seed(s);
+        s.load_demo(vec![("callouts", CALLOUTS)]);
         s.mode = Mode::Read;
     }),
     ("palette", |s| {
