@@ -74,7 +74,7 @@ fn main() {
         setup: Some(|s, waker| s.setup(waker)),
         poll: Some(|s, _, tx| s.poll(tx)),
         scenes: demo::SCENES,
-        ..AppSpec::new("Untitled", (680.0, 480.0), App::init, ui::view)
+        ..AppSpec::new(app::APP_NAME, (680.0, 480.0), App::init, ui::view)
     };
     let app = rune::App::new(spec).titlebar(Titlebar::new(ui::TITLEBAR_H)).color_scheme(ColorScheme::System);
     #[cfg(not(target_arch = "wasm32"))]

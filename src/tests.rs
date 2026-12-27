@@ -92,6 +92,17 @@ fn mermaid_block_inserts_a_fence() {
 }
 
 #[test]
+fn window_title_follows_the_note() {
+    let s = scene("welcome");
+    assert_eq!(s.window_title(), "Welcome to Markdown Note");
+    let s = scene("empty");
+    assert_eq!(s.window_title(), "Markdown Note");
+    let mut s = scene("empty");
+    s.editor.replace_text("```\ncode only\n```\n---\n".to_owned());
+    assert_eq!(s.window_title(), "code only");
+}
+
+#[test]
 fn preview_task_toggle_edits_the_source() {
     let mut s = scene("welcome");
     let at = s.editor.text.find("- [ ]").unwrap() + 2;

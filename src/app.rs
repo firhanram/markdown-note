@@ -20,6 +20,8 @@ use crate::ui;
 /// Floating windows, Finder, the notes folder and running code exist only in the desktop app.
 pub const DESKTOP: bool = cfg!(not(target_arch = "wasm32"));
 
+pub const APP_NAME: &str = "Markdown Note";
+
 const SAVE_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
 const SAVE_DELAY: f64 = 0.4;
@@ -172,6 +174,8 @@ pub struct App {
     math: rune_kit::math::Client,
     /// Readiness of the Mermaid and syntax modules a browser loads after the first frame.
     web_modules: u64,
+    /// The window title last set (the browser tab's, on the web).
+    window_title: String,
     waker: Option<Waker>,
     /// Output of code blocks run in the current note, by [`live::Runnable::key`].
     pub runs: HashMap<String, Run>,
@@ -214,6 +218,7 @@ impl App {
             last_caret: 0,
             math: rune_kit::math::Client::default(),
             web_modules: 0,
+            window_title: String::new(),
             waker: None,
             runs: HashMap::new(),
         }
@@ -297,6 +302,11 @@ impl App {
 
     pub fn title(&self) -> String {
         store::title_of(&self.editor.text)
+    }
+
+    /// The note's title, or the app's name while the note has none.
+    pub fn window_title(&self) -> String {
+        if store::has_title(&self.editor.text) { self.title() } else { APP_NAME.to_owned() }
     }
 
     pub fn decorations(&self, f: &Flavor) -> Rc<Decorations> {
@@ -520,7 +530,6 @@ impl App {
             self.save_settings();
         }
         self.close_overlay(tx);
-        tx.set_title("Untitled");
     }
 
     pub fn duplicate_note(&mut self, tx: &mut Tx) {
@@ -677,7 +686,11 @@ impl App {
             self.toast = None;
             changed = true;
         }
-        let _ = tx;
+        let title = self.window_title();
+        if title != self.window_title {
+            tx.set_title(title.clone());
+            self.window_title = title;
+        }
         changed
     }
 

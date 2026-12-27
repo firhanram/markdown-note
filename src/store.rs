@@ -148,18 +148,21 @@ const TITLE_MAX: usize = 80;
 
 /// Display title: first non-empty line with Markdown markers stripped, else "Untitled".
 pub fn title_of(body: &str) -> String {
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") || is_rule(trimmed) {
-            continue;
+    first_title_line(body).map_or_else(|| "Untitled".to_string(), truncate)
+}
+
+/// Whether the note has a line [`title_of`] would use, rather than its "Untitled" fallback.
+pub fn has_title(body: &str) -> bool {
+    first_title_line(body).is_some()
+}
+
+fn first_title_line(body: &str) -> Option<&str> {
+    body.lines().map(str::trim).find_map(|line| {
+        if line.starts_with("```") || line.starts_with("~~~") || is_rule(line) {
+            return None;
         }
-        let title = strip_markers(trimmed);
-        if title.is_empty() {
-            continue;
-        }
-        return truncate(title);
-    }
-    "Untitled".to_string()
+        Some(strip_markers(line)).filter(|t| !t.is_empty())
+    })
 }
 
 fn is_rule(line: &str) -> bool {
@@ -1095,7 +1098,9 @@ mod tests {
         ];
         for (body, want) in cases {
             assert_eq!(title_of(body), want, "for {body:?}");
+            assert_eq!(has_title(body), want != "Untitled", "for {body:?}");
         }
+        assert!(has_title("# Untitled"));
         let long = "é".repeat(100);
         let t = title_of(&long);
         assert_eq!(t.chars().count(), TITLE_MAX + 1);
