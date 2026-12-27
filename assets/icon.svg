@@ -1,4 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#7c3aed"/>
-  <text x="512" y="633" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="336" font-weight="bold" fill="#ffffff">MN</text>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2c40"/>
+      <stop offset="1" stop-color="#151521"/>
+    </linearGradient>
+    <linearGradient id="prompt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#cba6f7"/>
+      <stop offset="1" stop-color="#b4befe"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="#cba6f7" stroke-opacity="0.28" stroke-width="6"/>
+  <circle cx="232" cy="226" r="24" fill="#f38ba8"/>
+  <circle cx="306" cy="226" r="24" fill="#f9e2af"/>
+  <circle cx="380" cy="226" r="24" fill="#a6e3a1"/>
+  <path d="M232 384 L382 480 L232 576" fill="none" stroke="url(#prompt)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="436" y="530" width="196" height="60" rx="18" fill="#a6e3a1"/>
+  <rect x="228" y="672" width="136" height="40" rx="20" fill="#89b4fa"/>
+  <rect x="392" y="672" width="244" height="40" rx="20" fill="#fab387"/>
+  <rect x="292" y="752" width="196" height="40" rx="20" fill="#cdd6f4" fill-opacity="0.85"/>
+  <rect x="516" y="752" width="152" height="40" rx="20" fill="#6c7086"/>
 </svg>
