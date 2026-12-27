@@ -11,6 +11,7 @@ mod rules;
 mod runner;
 mod slash;
 mod store;
+mod sync;
 mod theme;
 #[cfg(test)]
 mod tests;

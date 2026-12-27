@@ -113,5 +113,6 @@ target/debug/markdown-note --list-scenes
 | `src/slash.rs` | The `/` block catalog, filtering and expansion |
 | `src/runner.rs` | Runs code blocks with the interpreter or compiler installed and collects their output |
 | `src/store.rs` | Notes on disk, written on a background thread |
+| `src/sync.rs` | Syncing notes between devices: revisions and three-way merge (not wired up yet) |
 | `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |
