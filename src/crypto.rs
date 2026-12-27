@@ -26,6 +26,9 @@ const LOCK_LEN: usize = 1 + 12 + SALT + 2 * WRAPPED;
 const PAD: usize = 512;
 const WRAP_AAD: &[u8] = b"markdown-note vault key";
 
+/// Floors on costs read from a lock, so whoever stores it can't weaken the passphrase's stretch.
+const MIN_M_KIB: u32 = if cfg!(test) { 64 } else { 19 * 1024 };
+const MIN_T: u32 = if cfg!(test) { 1 } else { 2 };
 /// Caps on costs read from a lock, so a tampered lock can't make unlocking eat all memory.
 const MAX_M_KIB: u32 = 1024 * 1024;
 const MAX_T: u32 = 16;
@@ -109,7 +112,10 @@ impl Lock {
             t: u32_at(5),
             p: u32_at(9),
         };
-        if cost.m_kib > MAX_M_KIB || cost.t > MAX_T || cost.p > MAX_P {
+        if !(MIN_M_KIB..=MAX_M_KIB).contains(&cost.m_kib)
+            || !(MIN_T..=MAX_T).contains(&cost.t)
+            || !(1..=MAX_P).contains(&cost.p)
+        {
             return Err(Error::Damaged);
         }
         let rest = &bytes[13..];
@@ -160,9 +166,9 @@ impl Vault {
             cost,
             salt: random(),
             by_passphrase: [0; WRAPPED],
-            by_recovery: wrap(&recovery_kek(&recovery), &key),
+            by_recovery: wrap(&recovery_kek(&recovery), WRAP_AAD, &key),
         };
-        let lock = vault.relock(&lock, passphrase);
+        let lock = vault.relock(&lock, passphrase, cost);
         Created {
             vault,
             lock,
@@ -172,7 +178,7 @@ impl Vault {
 
     pub fn unlock(passphrase: &str, lock: &Lock) -> Result<Self, Error> {
         let kek = stretch(passphrase, &lock.salt, lock.cost)?;
-        unwrap(&kek, &lock.by_passphrase)
+        unwrap(&kek, &passphrase_aad(lock.cost, &lock.salt), &lock.by_passphrase)
             .map(Self::from_key)
             .map_err(|e| {
                 if e == Error::Damaged {
@@ -185,7 +191,7 @@ impl Vault {
 
     pub fn recover(recovery_key: &str, lock: &Lock) -> Result<Self, Error> {
         let recovery = decode_recovery(recovery_key).ok_or(Error::WrongRecoveryKey)?;
-        unwrap(&recovery_kek(&recovery), &lock.by_recovery)
+        unwrap(&recovery_kek(&recovery), WRAP_AAD, &lock.by_recovery)
             .map(Self::from_key)
             .map_err(|e| {
                 if e == Error::Damaged {
@@ -196,14 +202,16 @@ impl Vault {
             })
     }
 
-    /// A copy of `lock` that opens with `passphrase`; the recovery key keeps working.
-    pub fn relock(&self, lock: &Lock, passphrase: &str) -> Lock {
+    /// A copy of `lock` that opens with `passphrase`; the recovery key keeps working. `cost` is
+    /// the caller's, never the stored lock's, which whoever stores it could have weakened.
+    pub fn relock(&self, lock: &Lock, passphrase: &str, cost: Cost) -> Lock {
         let salt = random();
-        let kek = stretch(passphrase, &salt, lock.cost).expect("lock costs are validated");
+        let kek = stretch(passphrase, &salt, cost).expect("costs come from this build");
         Lock {
+            cost,
             salt,
-            by_passphrase: wrap(&kek, &self.key),
-            ..lock.clone()
+            by_passphrase: wrap(&kek, &passphrase_aad(cost, &salt), &self.key),
+            by_recovery: lock.by_recovery,
         }
     }
 
@@ -306,14 +314,25 @@ fn recovery_kek(recovery: &[u8; KEY]) -> [u8; KEY] {
     derive(recovery, b"mn recovery v1", b"")
 }
 
-fn wrap(kek: &[u8; KEY], key: &[u8; KEY]) -> [u8; WRAPPED] {
-    seal_with(kek, WRAP_AAD, key)
+/// Binds the stretch parameters to the wrapped key, so a lock with altered ones won't open.
+fn passphrase_aad(cost: Cost, salt: &[u8; SALT]) -> Vec<u8> {
+    let mut aad = WRAP_AAD.to_vec();
+    aad.push(LOCK_VERSION);
+    for n in [cost.m_kib, cost.t, cost.p] {
+        aad.extend_from_slice(&n.to_le_bytes());
+    }
+    aad.extend_from_slice(salt);
+    aad
+}
+
+fn wrap(kek: &[u8; KEY], aad: &[u8], key: &[u8; KEY]) -> [u8; WRAPPED] {
+    seal_with(kek, aad, key)
         .try_into()
         .expect("a wrapped key has a fixed size")
 }
 
-fn unwrap(kek: &[u8; KEY], wrapped: &[u8; WRAPPED]) -> Result<[u8; KEY], Error> {
-    open_with(kek, WRAP_AAD, wrapped)?
+fn unwrap(kek: &[u8; KEY], aad: &[u8], wrapped: &[u8; WRAPPED]) -> Result<[u8; KEY], Error> {
+    open_with(kek, aad, wrapped)?
         .try_into()
         .map_err(|_| Error::Damaged)
 }
@@ -456,7 +475,7 @@ mod tests {
     #[test]
     fn relocking_changes_the_passphrase_and_keeps_recovery() {
         let c = created();
-        let lock = c.vault.relock(&c.lock, "new passphrase");
+        let lock = c.vault.relock(&c.lock, "new passphrase", Cost::TEST);
         assert_eq!(
             Vault::unlock("correct horse battery staple", &lock).unwrap_err(),
             Error::WrongPassphrase
@@ -479,12 +498,38 @@ mod tests {
             Error::Unsupported
         );
 
+        let mut weak = c.lock.clone();
+        weak.cost.m_kib = 8;
+        assert_eq!(Lock::from_bytes(&weak.to_bytes()).unwrap_err(), Error::Damaged);
+
         let mut greedy = c.lock.clone();
         greedy.cost.m_kib = u32::MAX;
         assert_eq!(
             Lock::from_bytes(&greedy.to_bytes()).unwrap_err(),
             Error::Damaged
         );
+    }
+
+    #[test]
+    fn altered_stretch_parameters_do_not_open() {
+        let c = created();
+        for alter in [|l: &mut Lock| l.cost.t += 1, |l: &mut Lock| l.salt[0] ^= 1] {
+            let mut lock = c.lock.clone();
+            alter(&mut lock);
+            let lock = Lock::from_bytes(&lock.to_bytes()).unwrap();
+            let err = Vault::unlock("correct horse battery staple", &lock).unwrap_err();
+            assert_eq!(err, Error::WrongPassphrase);
+        }
+    }
+
+    #[test]
+    fn relocking_uses_the_callers_cost_not_the_stored_one() {
+        let c = created();
+        let mut stored = c.lock.clone();
+        stored.cost.m_kib = 65;
+        let lock = c.vault.relock(&stored, "new passphrase", Cost::TEST);
+        assert_eq!(lock.cost, Cost::TEST);
+        assert!(Vault::unlock("new passphrase", &lock).is_ok());
     }
 
     #[test]

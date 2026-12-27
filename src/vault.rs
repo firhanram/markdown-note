@@ -87,7 +87,7 @@ impl Raw {
             Opening::Recover { key, passphrase } => {
                 let lock = self.lock()?;
                 let vault = Vault::recover(&key, &lock)?;
-                let hex = vault.relock(&lock, &passphrase).to_hex();
+                let hex = vault.relock(&lock, &passphrase, cost).to_hex();
                 writes.push(Write::Lock { hex, fresh: false });
                 (vault, None)
             }
