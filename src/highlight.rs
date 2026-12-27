@@ -929,6 +929,9 @@ mod tests {
     fn flavor() -> Flavor {
         Flavor {
             name: "test",
+            family: "test",
+            title: "Test",
+            variant: "Test",
             dark: true,
             rosewater: c(0x010101),
             flamingo: c(0x020202),

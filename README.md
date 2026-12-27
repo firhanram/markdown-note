@@ -3,8 +3,14 @@
 # markdown-note
 
 A small, floating Markdown notes app for the desktop, built with
-[Rune](https://github.com/anomalyco/rune) and themed with [Catppuccin](https://catppuccin.com)
-(Mocha in dark mode, Latte in light mode, following the system).
+[Rune](https://github.com/anomalyco/rune). It ships with [Catppuccin](https://catppuccin.com),
+[Rosé Pine](https://rosepinetheme.com), [Tokyo Night](https://github.com/folke/tokyonight.nvim),
+[Dracula](https://draculatheme.com), [Nord](https://www.nordtheme.com),
+[Solarized](https://ethanschoonover.com/solarized/),
+[Tomorrow](https://github.com/chriskempson/tomorrow-theme),
+[Iceberg](https://github.com/cocopon/iceberg.vim) and [One Half](https://github.com/sonph/onehalf)
+themes. The default is Catppuccin, Mocha in dark mode and Latte in light mode, following the
+system.
 
 - **Formatted as you type, like Notion.** Type `## ` and the line becomes a heading; the
   marker disappears. `- ` becomes a bullet, `[] ` a checkbox you can click, `> ` a quote,
@@ -29,6 +35,10 @@ A small, floating Markdown notes app for the desktop, built with
   full access to your machine, like anything you run in a terminal, and only when you press Run.
 - **Floating.** "Float on Top" (⇧⌘F, or the layers button in the titlebar) keeps the window
   above other apps, on every Space and over full-screen apps. The setting is remembered.
+- **Settings.** ⌘, opens the settings page: pick a theme (every variant of each family, or
+  "Auto" to switch between a family's light and dark versions with the system), turn floating
+  on or off, and find the notes folder. Changes apply and save immediately; Esc goes back to the
+  note.
 - **Local files.** Every note is a plain `.md` file, saved as you type. Deleted notes go to a
   `.trash` folder, not away.
 
@@ -67,6 +77,7 @@ the platform's data directory (`~/.local/share`, `%APPDATA%`).
 | --- | --- |
 | `/` | Insert a block (↑ ↓ to choose, ↵ or Tab to insert, Esc to close) |
 | ⌘K | Actions |
+| ⌘, | Settings (theme, floating, notes folder) |
 | ⌘P | Browse notes (search, pin, delete) |
 | ⌘N | New note |
 | ⌘D | Duplicate note |
@@ -94,7 +105,7 @@ target/debug/markdown-note --list-scenes
 | --- | --- |
 | `src/main.rs` | Window setup, titlebar, keyboard shortcuts |
 | `src/app.rs` | App state and actions (notes, saving, floating, slash menu, overlays) |
-| `src/ui.rs` | Views: titlebar, editor, preview, slash menu, actions palette, note browser |
+| `src/ui.rs` | Views: titlebar, editor, preview, slash menu, actions palette, note browser, settings |
 | `src/live.rs` | Live mode: which Markdown to hide, replace, style or render as a block |
 | `src/rules.rs` | Notion-like editing: list continuation, Backspace, Tab, inline toggles |
 | `src/widgets.rs` | Rendered tables, diagrams, math and dividers inside the editor |
@@ -102,5 +113,5 @@ target/debug/markdown-note --list-scenes
 | `src/slash.rs` | The `/` block catalog, filtering and expansion |
 | `src/runner.rs` | Runs code blocks with the interpreter or compiler installed and collects their output |
 | `src/store.rs` | Notes on disk, written on a background thread |
-| `src/theme.rs` | Catppuccin flavors mapped onto Rune and rune-kit |
+| `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |

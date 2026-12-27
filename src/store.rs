@@ -30,6 +30,8 @@ pub struct Settings {
     pub pinned: Vec<String>,
     /// (note id, unix seconds) of when each note was last opened.
     pub opened: Vec<(String, u64)>,
+    /// A theme variant id, or a family id to follow the system (see [`crate::theme::resolve`]).
+    pub theme: String,
 }
 
 #[derive(Debug)]
@@ -326,6 +328,7 @@ fn check_id(id: &str) -> bool {
 fn default_settings() -> Settings {
     Settings {
         mode: "edit".to_string(),
+        theme: crate::theme::DEFAULT.to_string(),
         ..Settings::default()
     }
 }
@@ -551,11 +554,12 @@ fn read_settings(path: &Path) -> Settings {
 }
 
 /// Settings as a small JSON object:
-/// `{"floating":bool,"mode":str,"last_note":str|null,"pinned":[str],"opened":[[str,u64]]}`.
+/// `{"floating":bool,"mode":str,"theme":str,"last_note":str|null,"pinned":[str],"opened":[[str,u64]]}`.
 pub fn settings_to_json(s: &Settings) -> String {
     let mut out = String::from("{\n");
     out.push_str(&format!("  \"floating\": {},\n", s.floating));
     out.push_str(&format!("  \"mode\": {},\n", json_str(&s.mode)));
+    out.push_str(&format!("  \"theme\": {},\n", json_str(&s.theme)));
     let last = s.last_note.as_deref().map_or("null".to_string(), json_str);
     out.push_str(&format!("  \"last_note\": {last},\n"));
     let pinned: Vec<String> = s.pinned.iter().map(|p| json_str(p)).collect();
@@ -600,6 +604,7 @@ pub fn settings_from_json(text: &str) -> Option<Settings> {
         match (key.as_str(), value) {
             ("floating", Json::Bool(b)) => s.floating = b,
             ("mode", Json::Str(m)) if !m.is_empty() => s.mode = m,
+            ("theme", Json::Str(t)) if !t.is_empty() => s.theme = t,
             ("last_note", Json::Str(id)) => s.last_note = Some(id),
             ("pinned", Json::Arr(items)) => {
                 s.pinned = items
@@ -1009,6 +1014,7 @@ mod tests {
             last_note: Some("note-\"q\"\\path".into()),
             pinned: vec!["ünïcødé ✓ 🎉".into(), "tab\there\nline\u{1}".into()],
             opened: vec![("a".into(), 1_766_620_800), ("b".into(), u64::MAX)],
+            theme: "tokyonight-storm".into(),
         };
         assert_eq!(
             settings_from_json(&settings_to_json(&settings)),
@@ -1033,6 +1039,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.mode, "é🎉/");
         assert_eq!(s.pinned, ["x"]);
+        assert_eq!(s.theme, crate::theme::DEFAULT, "a missing theme keeps the default");
         assert!(settings_from_json("{\"mode\": ").is_none());
         assert!(settings_from_json("[]").is_none());
         assert_eq!(settings_from_json("{}").unwrap(), default_settings());

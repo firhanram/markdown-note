@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rune::{TextEdit, Tx, WakeKey, Waker, WindowHandle};
+use rune::{ColorScheme, TextEdit, Tx, WakeKey, Waker, WindowHandle};
 
 use crate::highlight::{self, Decorations};
 use crate::live::{self, Live};
@@ -13,7 +13,7 @@ use crate::rules::{self, Edit};
 use crate::runner::Run;
 use crate::slash::{self, Trigger};
 use crate::store::{self, Note, Settings, Store};
-use crate::theme;
+use crate::theme::{self, Flavor};
 
 const SAVE_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
@@ -27,12 +27,33 @@ const FLOAT_COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 8);
 thread_local! {
     static WINDOW: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
     static FLOATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCHEME: std::cell::Cell<ColorScheme> = const { std::cell::Cell::new(ColorScheme::System) };
 }
 
-/// Remembers the native window (it may be recreated) and re-applies the floating level to it.
+/// Remembers the native window (it may be recreated) and re-applies the floating level and
+/// appearance to it.
 pub fn attach_window(handle: &WindowHandle) {
     WINDOW.with(|w| *w.borrow_mut() = Some(handle.clone()));
     apply_floating(FLOATING.with(std::cell::Cell::get));
+    handle.set_color_scheme(SCHEME.with(std::cell::Cell::get));
+}
+
+/// Pins the window's native appearance (titlebar buttons, menus, tooltips) to a theme that is
+/// always light or always dark, or lets it follow the system for an `Auto` theme.
+pub fn sync_color_scheme(theme_id: &str) {
+    let scheme = match theme::fixed_dark(theme_id) {
+        None => ColorScheme::System,
+        Some(true) => ColorScheme::Dark,
+        Some(false) => ColorScheme::Light,
+    };
+    if SCHEME.with(|c| c.replace(scheme)) == scheme {
+        return;
+    }
+    WINDOW.with(|w| {
+        if let Some(h) = w.borrow().as_ref() {
+            h.set_color_scheme(scheme);
+        }
+    });
 }
 
 fn apply_floating(on: bool) {
@@ -96,6 +117,8 @@ pub enum Overlay {
     None,
     Palette,
     Browse,
+    /// The settings page, in place of the note.
+    Settings,
 }
 
 pub struct NoteEntry {
@@ -113,7 +136,7 @@ pub struct SlashMenu {
 }
 
 /// The projection with the revision, selection and theme it was made for.
-type LiveCache = (u64, (usize, usize), bool, Rc<Live>);
+type LiveCache = (u64, (usize, usize), &'static str, Rc<Live>);
 
 pub struct App {
     pub store: Option<Store>,
@@ -133,7 +156,7 @@ pub struct App {
     pub query: TextEdit,
     pub picked: usize,
     pub toast: Option<String>,
-    deco: RefCell<Option<(u64, bool, Rc<Decorations>)>>,
+    deco: RefCell<Option<(u64, &'static str, Rc<Decorations>)>>,
     live: RefCell<Option<LiveCache>>,
     /// While the pointer is held in the editor: the text revision and the selection the live
     /// projection was drawn with when the press began.
@@ -168,7 +191,7 @@ impl App {
             editor,
             rev: 0,
             dirty: false,
-            settings: Settings { mode: "live".into(), ..Settings::default() },
+            settings: Settings { mode: "live".into(), theme: theme::DEFAULT.into(), ..Settings::default() },
             mode: Mode::Live,
             slash: None,
             slash_dismissed: None,
@@ -262,34 +285,34 @@ impl App {
         store::title_of(&self.editor.text)
     }
 
-    pub fn decorations(&self, dark: bool) -> Rc<Decorations> {
+    pub fn decorations(&self, f: &Flavor) -> Rc<Decorations> {
         let mut cache = self.deco.borrow_mut();
-        if let Some((rev, d, deco)) = cache.as_ref()
+        if let Some((rev, name, deco)) = cache.as_ref()
             && *rev == self.rev
-            && *d == dark
+            && *name == f.name
         {
             return deco.clone();
         }
-        let deco = Rc::new(highlight::decorate(&self.editor.text, theme::flavor(dark)));
-        *cache = Some((self.rev, dark, deco.clone()));
+        let deco = Rc::new(highlight::decorate(&self.editor.text, f));
+        *cache = Some((self.rev, f.name, deco.clone()));
         deco
     }
 
-    pub fn live(&self, dark: bool) -> Rc<Live> {
+    pub fn live(&self, f: &Flavor) -> Rc<Live> {
         let sel = match self.held {
             Some((rev, sel)) if rev == self.rev => sel,
             _ => self.editor.range(),
         };
         let mut cache = self.live.borrow_mut();
-        if let Some((rev, at, d, live)) = cache.as_ref()
+        if let Some((rev, at, name, live)) = cache.as_ref()
             && *rev == self.rev
             && *at == sel
-            && *d == dark
+            && *name == f.name
         {
             return live.clone();
         }
-        let live = Rc::new(live::project(&self.editor.text, sel, theme::flavor(dark)));
-        *cache = Some((self.rev, sel, dark, live.clone()));
+        let live = Rc::new(live::project(&self.editor.text, sel, f));
+        *cache = Some((self.rev, sel, f.name, live.clone()));
         live
     }
 
@@ -318,8 +341,8 @@ impl App {
 
     /// The latest projection, whatever theme it was made for (task and link ranges don't depend on it).
     pub fn live_now(&self) -> Rc<Live> {
-        let dark = self.live.borrow().as_ref().is_none_or(|c| c.2);
-        self.live(dark)
+        let drawn = self.live.borrow().as_ref().and_then(|c| theme::by_name(c.2));
+        self.live(drawn.unwrap_or_else(theme::mocha))
     }
 
     /// Keeps a collapsed caret out of hidden block prefixes so typing lands in the content.
@@ -544,13 +567,29 @@ impl App {
         self.settings.pinned.iter().any(|p| p == id)
     }
 
-    pub fn toggle_floating(&mut self, tx: &mut Tx) {
-        self.settings.floating = !self.settings.floating;
-        apply_floating(self.settings.floating);
+    pub fn set_floating(&mut self, on: bool) {
+        self.settings.floating = on;
+        apply_floating(on);
         self.save_settings();
+    }
+
+    pub fn toggle_floating(&mut self, tx: &mut Tx) {
+        self.set_floating(!self.settings.floating);
+        if self.overlay == Overlay::Settings {
+            return;
+        }
         let msg = if self.settings.floating { "Floating on top" } else { "Floating off" };
         self.close_overlay(tx);
         self.show_toast(msg, tx);
+    }
+
+    pub fn flavor(&self, system_dark: bool) -> &'static Flavor {
+        theme::resolve(&self.settings.theme, system_dark)
+    }
+
+    pub fn set_theme(&mut self, id: &str) {
+        self.settings.theme = theme::canonical(id).to_owned();
+        self.save_settings();
     }
 
     pub fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
@@ -765,7 +804,13 @@ impl App {
             Overlay::Browse => self.browse_list().iter().position(|&i| i == self.current).unwrap_or(0),
             _ => 0,
         };
-        tx.focus("overlay-query", false);
+        if which == Overlay::Settings {
+            self.editor.focused = false;
+            self.query.focused = false;
+            tx.focus(format!("theme-{}", theme::canonical(&self.settings.theme)), false);
+        } else {
+            tx.focus("overlay-query", false);
+        }
     }
 
     pub fn close_overlay(&mut self, tx: &mut Tx) {

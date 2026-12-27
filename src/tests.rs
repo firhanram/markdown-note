@@ -150,7 +150,7 @@ fn live_heading_hides_its_marker_as_you_type() {
     assert_eq!(rt.state.mode, Mode::Live);
     typ(&mut rt, &mut t, "## Plan");
     assert_eq!(rt.state.editor.text, "## Plan");
-    let live = rt.state.live(true);
+    let live = rt.state.live_now();
     assert!(live.conceal.iter().any(|r| r.start == 0 && r.end >= 3), "{:?}", live.conceal);
 }
 
@@ -186,7 +186,7 @@ fn live_checkbox_toggle_keeps_the_caret() {
     rt.frame(0.1);
     assert_eq!(rt.state.editor.text, "- [x] call mum");
     assert_eq!(rt.state.editor.range(), (14, 14));
-    let live = rt.state.live(true);
+    let live = rt.state.live_now();
     assert!(live.tasks.first().is_some_and(|t| t.checked));
 }
 
@@ -198,12 +198,12 @@ fn live_table_renders_as_a_widget_until_the_caret_enters_it() {
     s.editor.set_caret(doc.len());
     let mut rt = runtime(s);
     rt.frame(0.1);
-    let key = rt.state.live(true).blocks.first().map(|b| b.key.clone()).expect("table block");
+    let key = rt.state.live_now().blocks.first().map(|b| b.key.clone()).expect("table block");
     assert!(rt.find(&key).is_some(), "table widget drawn");
     let start = doc.find('|').unwrap();
     rt.update(move |s, tx| s.enter_block(start + 2, tx));
     rt.frame(0.2);
-    assert!(rt.state.live(true).blocks.first().is_some_and(|b| b.editing));
+    assert!(rt.state.live_now().blocks.first().is_some_and(|b| b.editing));
     assert!(rt.find(&key).is_none(), "source shown instead");
 }
 
@@ -232,6 +232,108 @@ fn live_doc(doc: &str, caret: usize) -> (Runtime<App>, f64) {
     rt.update(move |s, _| s.editor.set_caret(caret));
     step(&mut rt, &mut t);
     (rt, t)
+}
+
+fn click_in_settings(rt: &mut Runtime<App>, t: &mut f64, key: &str) {
+    let k = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view_in("settings", k));
+    for _ in 0..30 {
+        step(rt, t);
+    }
+    rt.click(key);
+    step(rt, t);
+}
+
+#[test]
+fn settings_page_picks_a_theme_and_toggles_floating() {
+    let mut rt = runtime(scene("welcome"));
+    let mut t = 0.0;
+    assert_eq!(rt.state.flavor(true).name, "catppuccin-mocha");
+    assert_eq!(rt.state.flavor(false).name, "catppuccin-latte", "the default follows the system");
+    rt.click("open-palette");
+    step(&mut rt, &mut t);
+    rt.click("overlay-query");
+    step(&mut rt, &mut t);
+    typ(&mut rt, &mut t, "settings");
+    press(&mut rt, &mut t, Key::Enter);
+    assert_eq!(rt.state.overlay, Overlay::Settings);
+    assert!(rt.find("settings").is_some(), "the page replaces the note");
+    assert!(rt.find("editor").is_none());
+
+    click_in_settings(&mut rt, &mut t, "theme-tokyonight-storm");
+    assert_eq!(rt.state.settings.theme, "tokyonight-storm");
+    assert_eq!(rt.state.flavor(false).name, "tokyonight-storm", "a fixed variant ignores the system");
+    assert_eq!(rt.state.overlay, Overlay::Settings, "picking a theme stays on the page");
+
+    click_in_settings(&mut rt, &mut t, "theme-rose-pine");
+    assert_eq!(rt.state.flavor(true).name, "rose-pine-main");
+    assert_eq!(rt.state.flavor(false).name, "rose-pine-dawn");
+
+    assert!(!rt.state.settings.floating);
+    click_in_settings(&mut rt, &mut t, "setting-floating");
+    assert!(rt.state.settings.floating);
+    assert_eq!(rt.state.overlay, Overlay::Settings);
+
+    rt.click("close-settings");
+    step(&mut rt, &mut t);
+    assert_eq!(rt.state.overlay, Overlay::None);
+    assert!(rt.find("editor").is_some());
+    assert_eq!(rt.state.settings.theme, "rose-pine");
+}
+
+#[test]
+fn settings_page_lists_every_theme_once() {
+    let rt = runtime(scene("settings"));
+    for c in crate::theme::choices() {
+        assert!(rt.find(&format!("theme-{}", c.id())).is_some(), "{} has a card", c.id());
+    }
+    let (page, _) = rt.presented("settings").expect("page");
+    let (card, _) = rt.presented("theme-catppuccin").expect("card");
+    assert!(card[0] >= page[0] && card[0] + card[2] <= page[0] + page[2] + 0.5, "cards wrap inside the page: {card:?} {page:?}");
+}
+
+#[test]
+fn a_family_of_six_themes_fits_one_row_at_the_default_width() {
+    let s = scene("settings");
+    let mut rt = Runtime::new(s, ui::view, (680.0, 480.0), Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    let tops: Vec<f32> = crate::theme::choices()
+        .into_iter()
+        .filter(|c| c.family().id == "tomorrow")
+        .map(|c| rt.presented(&format!("theme-{}", c.id())).expect("card").0[1])
+        .collect();
+    assert_eq!(tops.len(), 6);
+    assert!(tops.iter().all(|&y| (y - tops[0]).abs() < 0.5), "{tops:?}");
+}
+
+#[test]
+#[ignore = "writes PNGs for eyeballing; run with --ignored"]
+fn theme_gallery_png() {
+    let dir = std::env::var("THEMES_PNG_DIR").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
+    for f in crate::theme::all() {
+        let mut s = scene("welcome");
+        s.settings.theme = f.name.into();
+        let mut rt = Runtime::new(s, ui::view, (680.0, 480.0), Env { system_dark: true, scale: 2.0 });
+        for i in 0..20 {
+            rt.frame(i as f64 / 60.0);
+        }
+        let px = rt.capture_subtree_pixels("root").expect("capture");
+        let (w, h) = px.size();
+        std::fs::write(format!("{dir}/{}.png", f.name), rune::encode_png_rgba8(w, h, &px.rgba()).expect("png")).unwrap();
+    }
+}
+
+#[test]
+fn every_theme_renders_every_mode() {
+    for f in crate::theme::all() {
+        for mode in Mode::ALL {
+            let mut s = scene("run");
+            s.settings.theme = f.name.into();
+            s.set_mode_quiet(mode);
+            let rt = runtime(s);
+            assert!(rt.find("editor").is_some() || rt.find("preview-md").is_some(), "{} {mode:?}", f.name);
+        }
+    }
 }
 
 fn chord(rt: &mut Runtime<App>, t: &mut f64, key: Key, mods: Mods) {

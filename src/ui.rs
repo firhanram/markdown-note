@@ -1,12 +1,13 @@
-//! Views: titlebar, editor, preview, slash menu, command palette, note browser, footer.
+//! Views: titlebar, editor, preview, slash menu, command palette, note browser, settings page,
+//! footer.
 
 use rune::{
     Align, Color, Cx, El, Icon, InputPress, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, col, el, icon,
     row, spacer, text, text_input,
 };
-use rune_kit::Markdown;
+use rune_kit::{Markdown, Switch};
 
-use crate::app::{App, Mode, Overlay};
+use crate::app::{self, App, Mode, Overlay};
 use crate::highlight::BODY_SIZE;
 use crate::icons;
 use crate::live::{BlockKind, Runnable};
@@ -30,7 +31,8 @@ const QUERY: TextStyle = TextStyle::new(15.0, 450.0).lh(22.0);
 const EDITOR: TextStyle = TextStyle::new(BODY_SIZE, 420.0).lh(25.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let f = theme::flavor(cx.system_dark());
+    let f = s.flavor(cx.system_dark());
+    app::sync_color_scheme(&s.settings.theme);
     let mut root = col()
         .key("root")
         .w_full()
@@ -46,7 +48,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(slash_menu(s, cx, f, caret));
     }
     match s.overlay {
-        Overlay::None => {}
+        Overlay::None | Overlay::Settings => {}
         Overlay::Palette => root = root.child(scrim(f, palette(s, f))),
         Overlay::Browse => root = root.child(scrim(f, browser(s, f))),
     }
@@ -202,6 +204,9 @@ fn toast(msg: &str, f: &Flavor) -> El {
 
 fn body(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
     let area = col().key("body").w_full().grow(1.0).min_h(0.0);
+    if s.overlay == Overlay::Settings {
+        return area.child(settings_page(s, f));
+    }
     match s.mode {
         Mode::Live | Mode::Source => area.child(editor(s, cx, f)),
         Mode::Read => area.child(preview(s, f)),
@@ -422,7 +427,7 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
         .on_pressing_change(|s: &mut App, down: bool, _: &mut Tx| s.set_pressing(down));
     let field_size = cx.layout_size("editor");
     if s.mode == Mode::Live {
-        let live = s.live(f.dark);
+        let live = s.live(f);
         field = field
             .spans(live.spans.clone())
             .line_fills(live.fills.iter().copied())
@@ -459,7 +464,7 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
             field = field.line_widget_auto(r.anchor, col().w_full().instant_changes().child(panel));
         }
     } else {
-        let deco = s.decorations(f.dark);
+        let deco = s.decorations(f);
         field = field.spans(deco.spans.clone()).line_fills(deco.fills.iter().copied());
     }
     col()
@@ -845,6 +850,7 @@ pub enum Action {
     Browse,
     InsertBlock,
     ToggleFloat,
+    Settings,
     Live,
     Source,
     Read,
@@ -867,6 +873,7 @@ const ACTIONS: &[ActionInfo] = &[
     ActionInfo { action: Action::Browse, title: "Browse Notes", icon: &icons::NOTES, keys: &["⌘", "P"], section: 0 },
     ActionInfo { action: Action::InsertBlock, title: "Insert Block…", icon: &icons::SLASH, keys: &["/"], section: 1 },
     ActionInfo { action: Action::ToggleFloat, title: "Toggle Floating Window", icon: &icons::FLOAT, keys: &["⇧", "⌘", "F"], section: 1 },
+    ActionInfo { action: Action::Settings, title: "Settings…", icon: &icons::SETTINGS, keys: &["⌘", ","], section: 1 },
     ActionInfo { action: Action::Live, title: "Live Editing", icon: &icons::TYPE, keys: &["⌘", "1"], section: 1 },
     ActionInfo { action: Action::Source, title: "Edit Markdown Source", icon: &icons::SPLIT, keys: &["⌘", "2"], section: 1 },
     ActionInfo { action: Action::Read, title: "Reading View", icon: &icons::EYE, keys: &["⌘", "3"], section: 1 },
@@ -900,6 +907,10 @@ pub fn run_action(s: &mut App, action: Action, tx: &mut Tx) {
         }
         Action::InsertBlock => s.insert_block(tx),
         Action::ToggleFloat => s.toggle_floating(tx),
+        Action::Settings => {
+            s.overlay = Overlay::None;
+            s.open_overlay(Overlay::Settings, tx);
+        }
         Action::Live => s.set_mode(Mode::Live, tx),
         Action::Source => s.set_mode(Mode::Source, tx),
         Action::Read => s.set_mode(Mode::Read, tx),
@@ -918,7 +929,7 @@ impl App {
         match self.overlay {
             Overlay::Palette => palette_matches(&self.query.text).len(),
             Overlay::Browse => self.browse_list().len(),
-            Overlay::None => 0,
+            Overlay::None | Overlay::Settings => 0,
         }
     }
 
@@ -944,7 +955,7 @@ impl App {
                     self.open_note(&id, tx);
                 }
             }
-            Overlay::None => {}
+            Overlay::None | Overlay::Settings => {}
         }
     }
 }
@@ -1100,4 +1111,187 @@ fn browser(s: &App, f: &Flavor) -> El {
         list = list.child(row().h(60.0).justify_center().center_y().child(text("No notes found").font(UI).color(f.overlay1)));
     }
     card(f, "browser", "Search for notes…", s).child(header).child(list)
+}
+
+// ---- settings page ----------------------------------------------------------------------------
+
+/// Six cards and their gaps fit the page at the default window width, so a family stays on one row.
+const CARD_W: f32 = 96.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_PREVIEW_H: f32 = 62.0;
+const SETTINGS_W: f32 = 680.0;
+const SECTION: TextStyle = TextStyle::new(11.0, 650.0).lh(14.0).tracking(0.7);
+const SETTING: TextStyle = TextStyle::new(14.0, 520.0).lh(19.0);
+
+/// A miniature note in `v`'s colours: window dots, a heading, and a few lines of code.
+fn theme_mock(v: &Flavor, w: f32) -> El {
+    let inner = w - 14.0;
+    let bar = |ink: Color, frac: f32, h: f32| el().w((inner * frac).round()).h(h).radius(h / 2.0).fill(ink);
+    let line = |a: (Color, f32), b: (Color, f32)| row().gap(3.0).child(bar(a.0, a.1, 3.0)).child(bar(b.0, b.1, 3.0));
+    col()
+        .w(w)
+        .h_full()
+        .fill(v.base)
+        .px(7.0)
+        .py(7.0)
+        .gap(5.0)
+        .child(row().gap(3.0).children([v.red, v.yellow, v.green].map(|c| el().size(4.0, 4.0).radius(2.0).fill(c))))
+        .child(bar(v.text, 0.6, 5.0))
+        .child(line((v.mauve, 0.22), (v.green, 0.5)))
+        .child(line((v.blue, 0.38), (v.peach, 0.18)))
+        .child(line((v.overlay1, 0.3), (v.yellow, 0.34)))
+}
+
+fn theme_card(c: theme::Choice, selected: bool, f: &Flavor) -> El {
+    let id = c.id();
+    let variants = c.swatches();
+    let half = (CARD_W - 4.0) / variants.len() as f32;
+    let preview = row()
+        .w(CARD_W)
+        .h(CARD_PREVIEW_H)
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .border(if selected { 2.0 } else { 1.0 }, if selected { f.mauve } else { f.surface1 })
+        .padding(2.0)
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .radius(6.0)
+                .clip_rounded(6.0)
+                .children(variants.into_iter().map(|v| theme_mock(v, half))),
+        );
+    let label = row()
+        .gap(5.0)
+        .center_y()
+        .child(text(c.short()).font(TextStyle::new(12.5, 550.0).lh(17.0)).color(f.text).truncate())
+        .child(if selected { icon(&icons::CHECK, 13.0).color(f.mauve) } else { el() });
+    col()
+        .key(format!("theme-{id}"))
+        .role("radio")
+        .label(c.title())
+        .a11y_selected(selected)
+        .focusable(true)
+        .w(CARD_W)
+        .gap(6.0)
+        .child(preview)
+        .child(col().px(2.0).child(label).child(text(c.detail()).font(SMALL).color(f.overlay1).truncate()))
+        .help(c.title())
+        .on_press(move |s: &mut App| s.set_theme(id))
+}
+
+fn theme_setting(s: &App, f: &Flavor) -> El {
+    let saved = theme::canonical(&s.settings.theme);
+    let mut families = col().w_full().gap(18.0);
+    for fam in theme::FAMILIES {
+        let cards = theme::choices().into_iter().filter(|c| c.family().id == fam.id).map(|c| theme_card(c, c.id() == saved, f));
+        families = families.child(
+            col()
+                .key(format!("family-{}", fam.id))
+                .w_full()
+                .gap(8.0)
+                .child(text(fam.name).font(UI).color(f.subtext0))
+                .child(row().w_full().flex_wrap().gap(CARD_GAP).children(cards)),
+        );
+    }
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(
+            col()
+                .gap(3.0)
+                .child(text("Theme").font(SETTING).color(f.text))
+                .child(text("Auto switches between a theme's light and dark versions with your system appearance.").font(UI).color(f.overlay1).wrap()),
+        )
+        .child(families)
+}
+
+fn setting_row(title: &str, detail: El, control: El, f: &Flavor) -> El {
+    row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(text(title.to_owned()).font(SETTING).color(f.text)).child(detail))
+        .child(control)
+}
+
+fn section(key: &str, title: &str, body: El, f: &Flavor) -> El {
+    col().key(key.to_owned()).w_full().gap(12.0).child(text(title.to_uppercase()).font(SECTION).color(f.overlay1)).child(body)
+}
+
+fn group(body: El, f: &Flavor) -> El {
+    col().w_full().padding(16.0).radius(12.0).fill(f.mantle).border(1.0, f.surface0).child(body)
+}
+
+fn settings_page(s: &App, f: &Flavor) -> El {
+    let k = theme::kit(f);
+    let floating = setting_row(
+        "Float on Top",
+        text("Keep this window above other apps, on every Space and over full-screen apps.").font(UI).color(f.overlay1).wrap(),
+        Switch::new(s.settings.floating)
+            .key("setting-floating")
+            .label("Float on Top")
+            .hide_label()
+            .track_on_color(f.mauve)
+            .on_toggle(|s: &mut App| s.set_floating(!s.settings.floating))
+            .build(&k),
+        f,
+    );
+    let folder = store::notes_dir();
+    let reveal = row()
+        .key("setting-reveal")
+        .role("button")
+        .label("Reveal notes folder")
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .radius(7.0)
+        .center()
+        .fill(f.surface0)
+        .hover_fill(f.surface1)
+        .press_fill(f.surface2)
+        .child(text("Reveal").font(UI).color(f.text))
+        .on_press(|_: &mut App, tx: &mut Tx| {
+            tx.reveal_path(store::notes_dir()).ok();
+        });
+    let notes = setting_row(
+        "Notes folder",
+        text(folder.display().to_string()).key("setting-folder").font(SMALL).color(f.overlay1).truncate(),
+        reveal,
+        f,
+    );
+    let header = row()
+        .w_full()
+        .max_w(SETTINGS_W)
+        .self_center()
+        .px(24.0)
+        .pt(8.0)
+        .pb(12.0)
+        .center_y()
+        .child(text("Settings").font(TextStyle::new(22.0, 650.0).lh(28.0)).color(f.text))
+        .child(spacer())
+        .child(
+            icon_button("close-settings", &icons::CLOSE, "Close Settings", &["esc"], false, f)
+                .on_press(|s: &mut App, tx: &mut Tx| s.close_overlay(tx)),
+        );
+    let body = col()
+        .key("settings")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .max_w(SETTINGS_W)
+                .self_center()
+                .px(24.0)
+                .pt(4.0)
+                .pb(32.0)
+                .gap(28.0)
+                .child(section("settings-appearance", "Appearance", theme_setting(s, f), f))
+                .child(section("settings-window", "Window", group(floating, f), f))
+                .child(section("settings-notes", "Notes", group(notes, f), f)),
+        );
+    col().key("settings-page").role("region").label("Settings").w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }

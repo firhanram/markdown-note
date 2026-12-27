@@ -91,6 +91,12 @@ pub const SCENES: &[Scene] = &[
         s.runs.insert("run-1".into(), Run::finished("node", failed, Status::Exited(1)));
         s.editor.set_caret(0);
     }),
+    ("settings", |s| {
+        seed(s);
+        s.settings.theme = "tokyonight-storm".into();
+        s.overlay = Overlay::Settings;
+        s.editor.focused = false;
+    }),
     ("floating", |s| {
         seed(s);
         s.settings.floating = true;
