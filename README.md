@@ -68,6 +68,13 @@ scripts/build-web.sh                                         # writes target/web
 python3 -m http.server 8000 -d target/web                    # then open http://localhost:8000
 ```
 
+To put it on Cloudflare as a static-assets Worker named `markdown-note` (needs the `cf` CLI,
+signed in with `cf auth login`):
+
+```sh
+scripts/deploy-web.sh
+```
+
 The browser version keeps notes in IndexedDB, encrypted with a passphrase you choose on first
 visit and enter on every visit after (XChaCha20-Poly1305, with the key stretched by Argon2id).
 It also gives you a recovery key, shown once. Without the passphrase or the recovery key the
