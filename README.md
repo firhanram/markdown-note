@@ -68,8 +68,8 @@ scripts/build-web.sh                                         # writes target/web
 python3 -m http.server 8000 -d target/web                    # then open http://localhost:8000
 ```
 
-To put it on Cloudflare as a static-assets Worker named `markdown-note` (needs the `cf` CLI,
-signed in with `cf auth login`):
+To put it on Cloudflare as a Worker named `markdown-note`, with the sync server alongside it
+(needs the `cf` CLI, signed in with `cf auth login`):
 
 ```sh
 scripts/deploy-web.sh
@@ -81,12 +81,52 @@ It also gives you a recovery key, shown once. Without the passphrase or the reco
 notes can't be read, by anyone. Floating, Reveal in Finder, the notes folder and running code
 blocks are desktop-only.
 
+## Sync
+
+The desktop app and the browser version keep the same notes, through the sync server that
+deploys with the browser version: `/api/*` on the same Worker, backed by one SQLite Durable
+Object on the Free plan.
+
+The Worker is meant to sit behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/),
+so only you can reach it:
+
+1. In Zero Trust, add an Access application for the Worker's `workers.dev` address, with a
+   policy that allows you and one that allows a service token for the desktop app.
+2. Put the team domain and the application's audience tag in `web/cloudflare.config.ts`
+   (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`). The Worker then checks the token Access signs for each
+   `/api` request too, so the API stays shut if Access is ever switched off.
+3. Save the service token in the Keychain, where the desktop app looks for it:
+   `security add-generic-password -s dev.markdown-note.access -a <client ID> -w` (it asks for the
+   secret, so it stays out of your shell history).
+
+Then:
+
+1. Deploy, open the web version, sign in through Access and choose a passphrase (or unlock it).
+   The first browser to do that sets up the server with its vault.
+2. On the desktop, open Settings (⌘,), enter the web version's address and the same passphrase,
+   and press Turn on sync. The passphrase is asked once; the vault key then lives in the
+   Keychain. The first time, macOS asks whether Markdown Note may use the service token: choose
+   Always Allow.
+3. Any other browser that opens the address signs in and unlocks with the same passphrase.
+
+Without Access, leave `ACCESS_AUD` out: the server still works, but the first browser to open
+the address sets it up, so open it right after deploying, and anyone who finds the address can
+fetch the passphrase-wrapped key and try passphrases against it.
+
+Notes are encrypted before they leave a device, under ids the server can't read; the server
+holds only ciphertext and the passphrase-wrapped vault key, and checks a token derived from the
+vault key. Each device works offline and syncs when it can: edits are sent two seconds after you
+stop typing, and a WebSocket tells the other devices to fetch them. Edits to different lines of
+a note merge; when both devices changed the same lines, both versions are kept as separate notes.
+An edit beats a delete.
+
 ## Where notes live
 
 | | Path |
 | --- | --- |
 | Notes | `~/Library/Application Support/dev.markdown-note/notes/*.md` (macOS) |
 | Settings | `~/Library/Application Support/dev.markdown-note/settings.json` |
+| Sync state | `~/Library/Application Support/dev.markdown-note/sync.json` |
 | Deleted notes | `…/notes/.trash/` |
 
 Set `MARKDOWN_NOTE_DIR=/path/to/folder` to keep notes somewhere else, such as a synced folder.
@@ -118,6 +158,8 @@ the platform's data directory (`~/.local/share`, `%APPDATA%`).
 
 ```sh
 cargo test                       # unit tests plus headless UI tests
+(cd web && npm test)             # the sync server, in Miniflare
+(cd web && npm run test:e2e)     # two sync clients against that server, over real sockets
 cargo build && MARKDOWN_NOTE_DIR=/tmp/mn target/debug/markdown-note \
   --scene slash-table --snap slash.png --settle   # render a scene to PNG without a window
 target/debug/markdown-note --list-scenes
@@ -138,6 +180,10 @@ target/debug/markdown-note --list-scenes
 | `src/crypto.rs` | End-to-end encryption: the vault key, passphrase and recovery key, sealing notes |
 | `src/idb.rs` | The browser build's notes store, encrypted in IndexedDB |
 | `src/vault.rs` | Unlocking the browser's notes, and encrypting ones saved before encryption |
-| `src/sync.rs` | Syncing notes between devices: revisions and three-way merge (not wired up yet) |
+| `src/sync.rs` | Syncing notes between devices: revisions and three-way merge |
+| `src/remote.rs` | The sync client: what goes over the wire, and when to sync |
+| `src/net.rs` | HTTP and WebSocket transport to the sync server (threads on desktop, `fetch` in a browser) |
+| `src/link.rs` | Linking the desktop to a sync server and keeping its key in the Keychain |
+| `web/worker/index.js` | The sync server: a Worker and its Durable Object |
 | `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |

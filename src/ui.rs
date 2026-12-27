@@ -1502,6 +1502,95 @@ fn group(body: El, f: &Flavor) -> El {
     col().w_full().padding(16.0).radius(12.0).fill(f.mantle).border(1.0, f.surface0).child(body)
 }
 
+fn small_button(key: &str, label: &str, busy: bool, f: &Flavor) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(!busy)
+        .h(28.0)
+        .px(12.0)
+        .radius(7.0)
+        .center()
+        .fill(f.surface0)
+        .hover_fill(if busy { f.surface0 } else { f.surface1 })
+        .press_fill(f.surface2)
+        .child(text(label.to_owned()).font(UI).color(if busy { f.overlay1 } else { f.text }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn link_field(
+    key: &str,
+    edit: &TextEdit,
+    label: &str,
+    f: &Flavor,
+    access: impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit + 'static,
+) -> El {
+    let mut input = text_input(edit, UI)
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .single_line()
+        .grow(1.0)
+        .color(f.text)
+        .caret_color(f.rosewater)
+        .selection_color(f.overlay2.alpha(0.3))
+        .placeholder(label.to_owned(), f.overlay0)
+        .on_edit(access)
+        .on_submit(|s: &mut App, _: &mut Tx| s.link_submit());
+    if edit.is_secure() {
+        input = input.secure();
+    }
+    row()
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .radius(7.0)
+        .center_y()
+        .fill(f.base)
+        .border(1.0, f.surface1)
+        .child(input)
+}
+
+fn sync_setting(s: &App, f: &Flavor) -> El {
+    let status = s.sync_status();
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.settings.sync_url.is_none() {
+        let busy = s.link.busy();
+        let label = if busy { "Connecting…" } else { "Turn on sync" };
+        let mut form = col()
+            .w_full()
+            .gap(10.0)
+            .child(
+                col().gap(3.0).child(text("Sync with the web version").font(SETTING).color(f.text)).child(
+                    text(
+                        "Enter the web version's address and the passphrase you chose there. Notes are \
+                         encrypted before they leave this Mac, and the key is kept in your Keychain.",
+                    )
+                    .font(UI)
+                    .color(f.overlay1)
+                    .wrap(),
+                ),
+            )
+            .child(link_field("sync-url", &s.link.url, "notes.example.workers.dev", f, |s| &mut s.link.url))
+            .child(link_field("sync-pass", &s.link.pass, "Passphrase", f, |s| &mut s.link.pass));
+        if let Some(error) = &s.link.error {
+            form = form.child(text(error.clone()).key("sync-error").font(SMALL).color(f.red).wrap());
+        }
+        let submit = small_button("sync-on", label, busy, f).on_press(|s: &mut App, _: &mut Tx| s.link_submit());
+        return form.child(row().w_full().child(spacer()).child(submit));
+    }
+    let detail = match &s.settings.sync_url {
+        Some(url) => format!("{status} · {}", url.trim_start_matches("https://")),
+        None => status,
+    };
+    let detail = text(detail).key("sync-status").font(UI).color(f.overlay1).wrap();
+    #[cfg(not(target_arch = "wasm32"))]
+    let control = small_button("sync-off", "Turn off", false, f).on_press(|s: &mut App, tx: &mut Tx| s.unlink(tx));
+    #[cfg(target_arch = "wasm32")]
+    let control = el();
+    setting_row("Sync", detail, control, f)
+}
+
 fn settings_page(s: &App, f: &Flavor) -> El {
     let k = theme::kit(f);
     let floating = setting_row(
@@ -1517,22 +1606,9 @@ fn settings_page(s: &App, f: &Flavor) -> El {
         f,
     );
     let folder = store::notes_dir();
-    let reveal = row()
-        .key("setting-reveal")
-        .role("button")
-        .label("Reveal notes folder")
-        .focusable(true)
-        .h(28.0)
-        .px(12.0)
-        .radius(7.0)
-        .center()
-        .fill(f.surface0)
-        .hover_fill(f.surface1)
-        .press_fill(f.surface2)
-        .child(text("Reveal").font(UI).color(f.text))
-        .on_press(|_: &mut App, tx: &mut Tx| {
-            tx.reveal_path(store::notes_dir()).ok();
-        });
+    let reveal = small_button("setting-reveal", "Reveal", false, f).label("Reveal notes folder").on_press(|_: &mut App, tx: &mut Tx| {
+        tx.reveal_path(store::notes_dir()).ok();
+    });
     let notes = setting_row(
         "Notes folder",
         text(folder.display().to_string()).key("setting-folder").font(SMALL).color(f.overlay1).truncate(),
@@ -1551,6 +1627,7 @@ fn settings_page(s: &App, f: &Flavor) -> El {
             .child(section("settings-window", "Window", group(floating, f), f))
             .child(section("settings-notes", "Notes", group(notes, f), f));
     }
+    sections = sections.child(section("settings-sync", "Sync", group(sync_setting(s, f), f), f));
     let body = col()
         .key("settings")
         .w_full()

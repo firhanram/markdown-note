@@ -10,10 +10,12 @@ use rune::{ColorScheme, TextEdit, Tx, WakeKey, Waker, WindowHandle};
 
 use crate::highlight::{self, Decorations};
 use crate::live::{self, Live};
+use crate::remote::{self, Client};
 use crate::rules::{self, Edit};
 use crate::runner::Run;
 use crate::slash::{self, Trigger};
 use crate::store::{self, Gate, Note, Settings, Store};
+use crate::sync::Apply;
 use crate::theme::{self, Flavor};
 use crate::ui;
 use crate::vault::{self, Opening};
@@ -25,6 +27,7 @@ pub const APP_NAME: &str = "Markdown Note";
 
 const SAVE_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
+const SYNC_WAKE: WakeKey = WakeKey::new(3);
 const SAVE_DELAY: f64 = 0.4;
 const TOAST_SECS: f64 = 1.6;
 
@@ -224,6 +227,11 @@ pub struct App {
     waker: Option<Waker>,
     /// Output of code blocks run in the current note, by [`live::Runnable::key`].
     pub runs: HashMap<String, Run>,
+    pub sync: Option<Client>,
+    /// The sync state loaded with the notes, until a client takes it.
+    sync_state: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub link: crate::link::Link,
 }
 
 pub fn now_unix() -> u64 {
@@ -267,6 +275,10 @@ impl App {
             window_title: String::new(),
             waker: None,
             runs: HashMap::new(),
+            sync: None,
+            sync_state: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            link: crate::link::Link::default(),
         }
     }
 
@@ -305,6 +317,7 @@ impl App {
             }
         }
         self.settings = loaded.settings;
+        self.sync_state = loaded.sync_state;
         self.mode = Mode::parse(&self.settings.mode);
         apply_floating(self.settings.floating);
         let last = self.settings.last_note.clone();
@@ -493,6 +506,14 @@ impl App {
             store.save(&note.id, &body);
         }
         note.body = body;
+        self.touched();
+    }
+
+    /// A note was saved or deleted, so the sync server has something to hear.
+    fn touched(&mut self) {
+        if let Some(client) = &mut self.sync {
+            client.touched(Instant::now());
+        }
     }
 
     fn save_settings(&mut self) {
@@ -525,6 +546,7 @@ impl App {
                 store.delete(&id);
             }
             self.notes.remove(self.current);
+            self.touched();
             self.current = self.current.min(self.notes.len() - 1);
         }
     }
@@ -604,6 +626,7 @@ impl App {
             && let Some(store) = &self.store
         {
             store.delete(&note.id);
+            self.touched();
         }
         self.settings.pinned.retain(|p| p != &note.id);
         if self.notes.is_empty() {
@@ -729,6 +752,7 @@ impl App {
         if self.dirty {
             self.save_now();
         }
+        changed |= self.poll_sync(tx);
         if self.toast.is_some() {
             self.toast = None;
             changed = true;
@@ -845,6 +869,186 @@ impl App {
     fn close_gate(&mut self, tx: &mut Tx) {
         self.gate = GateState::new(None);
         tx.focus("editor", false);
+    }
+
+    // ---- sync ---------------------------------------------------------------------------------
+
+    fn poll_sync(&mut self, tx: &mut Tx) -> bool {
+        if self.demo || !self.loaded {
+            return false;
+        }
+        let mut changed = self.start_sync();
+        let Some(mut client) = self.sync.take() else { return changed };
+        let before = client.status().clone();
+        let out = client.poll(self, Instant::now());
+        changed |= out.changed || *client.status() != before;
+        self.sync = Some(client);
+        if let Some(store) = &self.store {
+            if let Some(state) = &out.save {
+                store.save_sync_state(state);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(lock) = &out.adopt_lock {
+                store.adopt_lock(lock);
+            }
+        }
+        if out.conflicts > 0 {
+            self.show_toast("A note changed in two places; kept both versions", tx);
+            changed = true;
+        }
+        if let Some(wait) = out.wake {
+            tx.wake_after_key(SYNC_WAKE, wait);
+        }
+        changed
+    }
+
+    /// The browser syncs with the server it was loaded from as soon as the notes are unlocked.
+    #[cfg(target_arch = "wasm32")]
+    fn start_sync(&mut self) -> bool {
+        if self.sync.is_some() {
+            return false;
+        }
+        let (Some(store), Some(waker)) = (&self.store, &self.waker) else { return false };
+        let Some(vault) = store.vault() else { return false };
+        let state = self.sync_state.take();
+        self.sync = Some(Client::start("", None, vault, store.local_lock(), state.as_deref(), waker.clone()));
+        true
+    }
+
+    /// The desktop syncs once linked to a server, with the vault key kept in the Keychain.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_sync(&mut self) -> bool {
+        use crate::link::Done;
+        let Some(waker) = self.waker.clone() else { return false };
+        let (vault, access) = match self.link.take() {
+            None => {
+                if self.sync.is_none()
+                    && let Some(url) = &self.settings.sync_url
+                {
+                    self.link.load(url, waker);
+                }
+                return false;
+            }
+            Some(Done::Failed(why)) => {
+                self.link.error = Some(why);
+                return true;
+            }
+            Some(Done::Loaded(vault, access)) => (vault, access),
+            Some(Done::Linked(url, vault, access)) => {
+                self.settings.sync_url = Some(url);
+                self.sync_state = None;
+                if let Some(store) = &self.store {
+                    store.save_sync_state("");
+                }
+                self.save_settings();
+                (vault, access)
+            }
+        };
+        let Some(url) = self.settings.sync_url.clone() else { return true };
+        let state = self.sync_state.take();
+        self.sync = Some(Client::start(&url, access, Rc::new(vault), None, state.as_deref(), waker));
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn link_submit(&mut self) {
+        if let Some(waker) = self.waker.clone() {
+            self.link.connect(waker);
+        }
+    }
+
+    /// Stops syncing this desktop. Its notes stay; the key leaves the Keychain.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn unlink(&mut self, tx: &mut Tx) {
+        self.sync = None;
+        self.settings.sync_url = None;
+        self.link = crate::link::Link::default();
+        if let Some(store) = &self.store {
+            store.save_sync_state("");
+        }
+        self.save_settings();
+        if let Some(waker) = self.waker.clone() {
+            crate::link::forget(waker);
+        }
+        self.show_toast("Sync turned off", tx);
+    }
+
+    /// A line on how syncing is going, for the settings window.
+    pub fn sync_status(&self) -> String {
+        if let Some(client) = &self.sync {
+            return client.status().describe();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(why) = &self.link.error {
+                return why.clone();
+            }
+            if self.link.busy() || self.settings.sync_url.is_some() {
+                return "Connecting…".into();
+            }
+            "Off".into()
+        }
+        #[cfg(target_arch = "wasm32")]
+        "Not connected".into()
+    }
+
+    fn apply_remote(&mut self, id: &str, apply: Apply) {
+        let at = self.notes.iter().position(|n| n.id == id);
+        match apply {
+            Apply::Nothing => {}
+            Apply::Set(body) => {
+                if let Some(store) = &self.store {
+                    store.save(id, &body);
+                }
+                match at {
+                    Some(i) => {
+                        if i == self.current {
+                            let (a, b) = self.editor.range();
+                            self.editor.replace_text(body.clone());
+                            let clamp = |x: usize| (0..=x.min(body.len())).rev().find(|&x| body.is_char_boundary(x)).unwrap_or(0);
+                            self.editor.set_selection(clamp(a), clamp(b));
+                            self.rev += 1;
+                            self.slash = None;
+                        }
+                        let note = &mut self.notes[i];
+                        note.body = body;
+                        note.on_disk = true;
+                        note.modified = SystemTime::now();
+                    }
+                    None => self.notes.push(NoteEntry {
+                        id: id.to_owned(),
+                        body,
+                        modified: SystemTime::now(),
+                        opened: 0,
+                        on_disk: true,
+                    }),
+                }
+            }
+            Apply::Delete => {
+                let Some(i) = at else { return };
+                if let Some(store) = &self.store {
+                    store.delete(id);
+                }
+                self.notes.remove(i);
+                self.settings.pinned.retain(|p| p != id);
+                if self.notes.is_empty() {
+                    self.current = 0;
+                    self.push_new();
+                } else if i == self.current {
+                    let next = (0..self.notes.len()).max_by_key(|&j| self.notes[j].opened).unwrap_or(0);
+                    self.open_index(next);
+                } else if i < self.current {
+                    self.current -= 1;
+                }
+            }
+            Apply::Conflict { copy } => {
+                let id = store::new_id();
+                if let Some(store) = &self.store {
+                    store.save(&id, &copy);
+                }
+                self.notes.push(NoteEntry { id, body: copy, modified: SystemTime::now(), opened: 0, on_disk: true });
+            }
+        }
     }
 
     // ---- running code -----------------------------------------------------------------------
@@ -1035,5 +1239,23 @@ impl App {
 
     pub fn body_of(&self, index: usize) -> &str {
         if index == self.current { &self.editor.text } else { &self.notes[index].body }
+    }
+}
+
+impl remote::Notes for App {
+    fn notes(&self) -> Vec<(String, String)> {
+        (0..self.notes.len())
+            .filter(|&i| self.notes[i].on_disk)
+            .map(|i| (self.notes[i].id.clone(), self.body_of(i).to_owned()))
+            .collect()
+    }
+
+    fn body(&self, id: &str) -> Option<String> {
+        let i = self.notes.iter().position(|n| n.id == id && n.on_disk)?;
+        Some(self.body_of(i).to_owned())
+    }
+
+    fn apply(&mut self, id: &str, apply: Apply) {
+        self.apply_remote(id, apply);
     }
 }

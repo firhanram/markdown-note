@@ -12,6 +12,8 @@ use crate::store::{self, Loaded, Note};
 
 /// The sealing context of the settings record.
 pub const SETTINGS: &str = "settings";
+/// The sealing context of the sync engine's state.
+pub const SYNC: &str = "sync";
 pub const MIN_PASSPHRASE: usize = 10;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,8 +34,11 @@ pub struct Row {
 #[derive(Debug, Default, Clone)]
 pub struct Raw {
     pub lock: Option<String>,
+    /// `lock` came from the sync server, not this browser: it is stored once it opens.
+    pub lock_from_server: bool,
     pub notes: Vec<Row>,
     pub settings: Option<Data>,
+    pub sync: Option<Vec<u8>>,
 }
 
 pub enum Opening {
@@ -60,6 +65,10 @@ pub enum Write {
 
 pub struct Opened {
     pub vault: Vault,
+    /// The lock the vault opened with, as it is stored after `writes`.
+    pub lock: String,
+    /// The passphrase was just changed with the recovery key.
+    pub relocked: bool,
     pub loaded: Loaded,
     /// To be committed together, before anything else is written under the vault.
     pub writes: Vec<Write>,
@@ -74,22 +83,28 @@ impl Raw {
 
     pub fn open(&self, opening: Opening, cost: Cost) -> Result<Opened, Error> {
         let mut writes = Vec::new();
-        let (vault, recovery_key) = match opening {
+        let relocked = matches!(opening, Opening::Recover { .. });
+        let (vault, recovery_key, lock) = match opening {
             Opening::Create(passphrase) => {
                 let created = Vault::create(&passphrase, cost);
-                writes.push(Write::Lock {
-                    hex: created.lock.to_hex(),
-                    fresh: true,
-                });
-                (created.vault, Some(created.recovery_key))
+                let hex = created.lock.to_hex();
+                writes.push(Write::Lock { hex: hex.clone(), fresh: true });
+                (created.vault, Some(created.recovery_key), hex)
             }
-            Opening::Unlock(passphrase) => (Vault::unlock(&passphrase, &self.lock()?)?, None),
+            Opening::Unlock(passphrase) => {
+                let vault = Vault::unlock(&passphrase, &self.lock()?)?;
+                let hex = self.lock.clone().unwrap_or_default();
+                if self.lock_from_server {
+                    writes.push(Write::Lock { hex: hex.clone(), fresh: true });
+                }
+                (vault, None, hex)
+            }
             Opening::Recover { key, passphrase } => {
                 let lock = self.lock()?;
                 let vault = Vault::recover(&key, &lock)?;
                 let hex = vault.relock(&lock, &passphrase, cost).to_hex();
-                writes.push(Write::Lock { hex, fresh: false });
-                (vault, None)
+                writes.push(Write::Lock { hex: hex.clone(), fresh: self.lock_from_server });
+                (vault, None, hex)
             }
         };
 
@@ -171,9 +186,19 @@ impl Raw {
             store::default_settings()
         });
 
+        let sync_state = self.sync.as_ref().and_then(|bytes| {
+            let state = vault.open(SYNC, bytes).ok().and_then(|plain| String::from_utf8(plain).ok());
+            if state.is_none() {
+                problems.push("the sync state is unreadable; syncing from scratch".into());
+            }
+            state
+        });
+
         Ok(Opened {
             vault,
-            loaded: Loaded { notes, settings },
+            lock,
+            relocked,
+            loaded: Loaded { notes, settings, sync_state },
             writes,
             recovery_key,
             problems,
@@ -267,6 +292,7 @@ mod tests {
             lock: None,
             notes: vec![plain("100", "# Old\n", 1), plain("200", "# Newer\n", 2)],
             settings: Some(Data::Plain(store::settings_to_json(&settings))),
+            ..Raw::default()
         };
         let opened = raw.open(Opening::Create(PASS.into()), Cost::TEST).unwrap();
         let ids: Vec<_> = opened.loaded.notes.iter().map(|n| n.id.as_str()).collect();
@@ -383,6 +409,32 @@ mod tests {
         assert_eq!(opened.loaded.notes.len(), 1);
         assert_eq!(opened.loaded.notes[0].body, "# Sealed\n");
         assert_eq!(opened.writes, [Write::Remove("100".into())]);
+    }
+
+    #[test]
+    fn a_lock_from_the_server_is_kept_once_it_opens() {
+        let home = Raw::default();
+        let created = home.open(Opening::Create(PASS.into()), Cost::TEST).unwrap();
+        let fresh = Raw { lock: Some(created.lock.clone()), lock_from_server: true, ..Raw::default() };
+        assert_eq!(fresh.open(Opening::Unlock("not it".into()), Cost::TEST).err(), Some(Error::WrongPassphrase));
+        let joined = fresh.open(Opening::Unlock(PASS.into()), Cost::TEST).unwrap();
+        assert_eq!(joined.vault.auth_token(), created.vault.auth_token());
+        assert!(matches!(&joined.writes[0], Write::Lock { hex, fresh: true } if *hex == created.lock));
+        assert!(!joined.relocked);
+    }
+
+    #[test]
+    fn sync_state_is_sealed_and_opens_with_the_vault() {
+        let raw = Raw::default();
+        let created = raw.open(Opening::Create(PASS.into()), Cost::TEST).unwrap();
+        let mut raw = commit(raw, &created.writes);
+        raw.sync = Some(created.vault.seal(SYNC, b"{\"state\":1}"));
+        let opened = raw.open(Opening::Unlock(PASS.into()), Cost::TEST).unwrap();
+        assert_eq!(opened.loaded.sync_state.as_deref(), Some("{\"state\":1}"));
+        raw.sync = Some(vec![1, 2, 3]);
+        let opened = raw.open(Opening::Unlock(PASS.into()), Cost::TEST).unwrap();
+        assert_eq!(opened.loaded.sync_state, None);
+        assert_eq!(opened.problems.len(), 1);
     }
 
     #[test]

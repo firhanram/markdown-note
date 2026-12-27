@@ -215,6 +215,15 @@ impl Vault {
         }
     }
 
+    /// The vault key itself, for the desktop's Keychain. Nothing else may store it.
+    pub fn export_key(&self) -> [u8; KEY] {
+        self.key
+    }
+
+    pub fn import_key(bytes: &[u8]) -> Result<Self, Error> {
+        bytes.try_into().map(Self::from_key).map_err(|_| Error::Damaged)
+    }
+
     fn from_key(key: [u8; KEY]) -> Self {
         Self {
             notes: derive(&key, b"mn notes v1", b""),
@@ -280,6 +289,11 @@ impl Vault {
         }
         Ok((id.to_owned(), body.to_owned()))
     }
+}
+
+/// A random name for this device, so the server doesn't tell it about its own changes.
+pub fn device_id() -> String {
+    hex(&random::<8>())
 }
 
 fn note_context(blind: &str) -> String {
@@ -599,6 +613,15 @@ mod tests {
             let (blind, sealed) = vault.seal_note("n", body);
             assert_eq!(vault.open_note(&blind, &sealed).unwrap().1, body);
         }
+    }
+
+    #[test]
+    fn exported_keys_import_to_the_same_vault() {
+        let vault = created().vault;
+        let again = Vault::import_key(&vault.export_key()).unwrap();
+        assert_eq!(again.auth_token(), vault.auth_token());
+        assert_eq!(again.blind("a"), vault.blind("a"));
+        assert_eq!(Vault::import_key(&[1, 2, 3]).unwrap_err(), Error::Damaged);
     }
 
     #[test]

@@ -527,3 +527,42 @@ fn switching_notes_drops_their_output() {
     s.load_demo(vec![("other", "text")]);
     assert!(s.runs.is_empty());
 }
+
+#[test]
+fn sync_settings_offer_to_link_and_then_to_turn_off() {
+    let mut s = scene("settings");
+    s.link.error = Some("That passphrase doesn't open the notes on this server".into());
+    let rt = settings_runtime(s);
+    for key in ["sync-url", "sync-pass", "sync-on", "sync-error"] {
+        assert!(rt.find(key).is_some(), "the form has {key}");
+    }
+    assert!(rt.find("sync-off").is_none());
+
+    let mut s = scene("settings");
+    s.settings.sync_url = Some("https://notes.example.workers.dev".into());
+    let rt = settings_runtime(s);
+    assert!(rt.find("sync-off").is_some() && rt.find("sync-status").is_some());
+    assert!(rt.find("sync-url").is_none(), "a linked desktop isn't asked again");
+}
+
+#[test]
+#[ignore = "writes PNGs for eyeballing; run with --ignored"]
+fn sync_settings_png() {
+    let dir = std::env::var("SYNC_PNG_DIR").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
+    for (name, linked) in [("sync-off", false), ("sync-on", true)] {
+        let mut s = scene("settings");
+        if linked {
+            s.settings.sync_url = Some("https://notes.example.workers.dev".into());
+        } else {
+            s.link.url.replace_text("notes.example.workers.dev");
+            s.link.error = Some("That passphrase doesn't open the notes on this server".into());
+        }
+        let mut rt = settings_runtime(s);
+        for i in 1..20 {
+            rt.frame(i as f64 / 60.0);
+        }
+        let px = rt.capture_subtree_pixels("settings-sync").expect("capture");
+        let (w, h) = px.size();
+        std::fs::write(format!("{dir}/{name}.png"), rune::encode_png_rgba8(w, h, &px.rgba()).expect("png")).unwrap();
+    }
+}

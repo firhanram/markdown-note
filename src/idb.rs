@@ -120,6 +120,18 @@ function applyUnsaved(unsaved, notes, meta, existingLock) {
     }
 }
 
+// A browser with no vault of its own joins the sync server's, if this page has one.
+async function serverLock() {
+    try {
+        const r = await fetch('/api/lock', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        if (!r.ok) return null;
+        const { lock } = await r.json();
+        return typeof lock === 'string' ? lock : null;
+    } catch {
+        return null;
+    }
+}
+
 export async function mnLoad(done) {
     try {
         const db = await open();
@@ -128,7 +140,7 @@ export async function mnLoad(done) {
         const notes = tx.objectStore('notes');
         const meta = tx.objectStore('meta');
         const lock = meta.get('lock');
-        let rows, settings, lockHex;
+        let rows, settings, lockHex, sync;
         lock.onsuccess = () => {
             try {
                 if (unsaved) applyUnsaved(unsaved, notes, meta, lock.result);
@@ -138,17 +150,22 @@ export async function mnLoad(done) {
             rows = notes.getAll();
             settings = meta.get('settings');
             lockHex = meta.get('lock');
+            sync = meta.get('sync');
         };
         await committed(tx);
         if (unsaved) localStorage.removeItem(UNSAVED);
+        const local = lockHex.result ?? null;
+        const remote = local === null ? await serverLock() : null;
         done(
             rows.result.map(n => [n.id, n.body ?? null, n.data ?? null, n.modified]),
             settings.result ?? null,
-            lockHex.result ?? null,
+            local ?? remote,
             null,
+            sync.result ?? null,
+            remote !== null,
         );
     } catch (e) {
-        done([], null, null, String(e?.message ?? e));
+        done([], null, null, String(e?.message ?? e), null, false);
     }
 }
 
@@ -219,6 +236,12 @@ export function mnPutSettings(data) {
     );
 }
 
+export function mnPutSync(data) {
+    if (stopped) return;
+    write(['meta'], tx => tx.objectStore('meta').put(data, 'sync'))
+        .catch(e => console.error('markdown-note: cannot save the sync state', e));
+}
+
 export function mnStash() {
     if (stopped || (pending.size === 0 && pendingSettings === null && pendingOpen === null)) return;
     try {
@@ -248,6 +271,8 @@ extern "C" {
     fn js_trash(id: &str, at: f64);
     #[wasm_bindgen(js_name = mnPutSettings)]
     fn js_put_settings(data: Uint8Array);
+    #[wasm_bindgen(js_name = mnPutSync)]
+    fn js_put_sync(data: Uint8Array);
     #[wasm_bindgen(js_name = mnStash)]
     fn js_stash();
     #[wasm_bindgen(js_name = mnError)]
@@ -324,7 +349,7 @@ fn encode_writes(writes: &[Write]) -> Array {
 enum Phase {
     Loading,
     Locked(Raw),
-    Open(Vault),
+    Open { vault: Rc<Vault>, lock: String, relocked: bool },
     /// Headless runs, and a database that can't be opened: nothing is written.
     Memory,
 }
@@ -347,7 +372,7 @@ impl Store {
         }));
         let slot = inner.clone();
         let done = Closure::once_into_js(
-            move |rows: JsValue, settings: JsValue, lock: JsValue, error: JsValue| {
+            move |rows: JsValue, settings: JsValue, lock: JsValue, error: JsValue, sync: JsValue, from_server: JsValue| {
                 let mut inner = slot.borrow_mut();
                 if let Some(error) = error.as_string() {
                     js_error(&format!("cannot open the notes database: {error}"));
@@ -355,6 +380,7 @@ impl Store {
                     inner.loaded = Some(Loaded {
                         notes: Vec::new(),
                         settings: store::default_settings(),
+                        sync_state: None,
                     });
                 } else {
                     let settings = match (settings.as_string(), bytes_of(&settings)) {
@@ -364,8 +390,10 @@ impl Store {
                     };
                     inner.phase = Phase::Locked(Raw {
                         lock: lock.as_string(),
+                        lock_from_server: from_server.as_bool() == Some(true),
                         notes: decode_rows(&rows),
                         settings,
+                        sync: bytes_of(&sync),
                     });
                 }
                 drop(inner);
@@ -381,7 +409,7 @@ impl Store {
         Store {
             inner: Rc::new(RefCell::new(Inner {
                 phase: Phase::Memory,
-                loaded: Some(Loaded { notes, settings }),
+                loaded: Some(Loaded { notes, settings, sync_state: None }),
             })),
         }
     }
@@ -391,7 +419,7 @@ impl Store {
             Phase::Loading => Gate::Loading,
             Phase::Locked(raw) if raw.has_lock() => Gate::Unlock,
             Phase::Locked(_) => Gate::Create,
-            Phase::Open(_) | Phase::Memory => Gate::Open,
+            Phase::Open { .. } | Phase::Memory => Gate::Open,
         }
     }
 
@@ -410,9 +438,43 @@ impl Store {
         if !opened.writes.is_empty() {
             js_apply(encode_writes(&opened.writes));
         }
-        inner.phase = Phase::Open(opened.vault);
+        inner.phase = Phase::Open {
+            vault: Rc::new(opened.vault),
+            lock: opened.lock,
+            relocked: opened.relocked,
+        };
         inner.loaded = Some(opened.loaded);
         Ok(opened.recovery_key)
+    }
+
+    /// The open vault, for syncing.
+    pub fn vault(&self) -> Option<Rc<Vault>> {
+        match &self.inner.borrow().phase {
+            Phase::Open { vault, .. } => Some(vault.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn local_lock(&self) -> Option<crate::remote::LocalLock> {
+        match &self.inner.borrow().phase {
+            Phase::Open { lock, relocked, .. } => Some(crate::remote::LocalLock { hex: lock.clone(), changed: *relocked }),
+            _ => None,
+        }
+    }
+
+    /// Keeps the server's lock for this vault (the passphrase was changed on another device).
+    pub fn adopt_lock(&self, hex: &str) {
+        if let Phase::Open { lock, relocked, .. } = &mut self.inner.borrow_mut().phase {
+            *lock = hex.to_owned();
+            *relocked = false;
+            js_apply(encode_writes(&[Write::Lock { hex: hex.to_owned(), fresh: false }]));
+        }
+    }
+
+    pub fn save_sync_state(&self, state: &str) {
+        if let Phase::Open { vault, .. } = &self.inner.borrow().phase {
+            js_put_sync(Uint8Array::from(&vault.seal(vault::SYNC, state.as_bytes())[..]));
+        }
     }
 
     pub fn take_loaded(&self) -> Option<Loaded> {
@@ -420,7 +482,7 @@ impl Store {
     }
 
     pub fn save(&self, id: &str, body: &str) {
-        if let Phase::Open(vault) = &self.inner.borrow().phase
+        if let Phase::Open { vault, .. } = &self.inner.borrow().phase
             && store::check_id(id)
         {
             let (key, data) = vault.seal_note(id, body);
@@ -429,7 +491,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) {
-        if let Phase::Open(vault) = &self.inner.borrow().phase
+        if let Phase::Open { vault, .. } = &self.inner.borrow().phase
             && store::check_id(id)
         {
             js_trash(&vault.blind(id), ms_of(SystemTime::now()));
@@ -437,7 +499,7 @@ impl Store {
     }
 
     pub fn save_settings(&self, settings: &Settings) {
-        if let Phase::Open(vault) = &self.inner.borrow().phase {
+        if let Phase::Open { vault, .. } = &self.inner.borrow().phase {
             let json = store::settings_to_json(settings);
             let data = vault.seal(vault::SETTINGS, json.as_bytes());
             js_put_settings(Uint8Array::from(&data[..]));
@@ -446,7 +508,7 @@ impl Store {
 
     /// Can't wait for IndexedDB in a closing tab: keeps writes still in flight for the next load.
     pub fn flush(&self) {
-        if matches!(self.inner.borrow().phase, Phase::Open(_)) {
+        if matches!(self.inner.borrow().phase, Phase::Open { .. }) {
             js_stash();
         }
     }

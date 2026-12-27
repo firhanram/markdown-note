@@ -45,6 +45,8 @@ pub struct Settings {
     pub opened: Vec<(String, u64)>,
     /// A theme variant id, or a family id to follow the system (see [`crate::theme::resolve`]).
     pub theme: String,
+    /// The sync server this desktop syncs with; its vault key is in the Keychain.
+    pub sync_url: Option<String>,
 }
 
 /// Whether the notes can be shown yet. Only the browser's notes are encrypted at rest.
@@ -61,6 +63,8 @@ pub enum Gate {
 pub struct Loaded {
     pub notes: Vec<Note>,
     pub settings: Settings,
+    /// What [`crate::sync::Client`] last saved, if anything.
+    pub sync_state: Option<String>,
 }
 
 const DIR_ENV: &str = "MARKDOWN_NOTE_DIR";
@@ -99,6 +103,12 @@ pub fn settings_path() -> PathBuf {
         return dir.join(".settings.json");
     }
     settings_beside(&dir)
+}
+
+/// Where the sync engine keeps what it last agreed with the server: beside the settings.
+fn sync_state_path(settings: &Path) -> PathBuf {
+    let name = if settings.file_name().is_some_and(|n| n == ".settings.json") { ".sync.json" } else { "sync.json" };
+    settings.with_file_name(name)
 }
 
 fn settings_beside(notes: &Path) -> PathBuf {
@@ -239,6 +249,7 @@ enum Msg {
     Save(String, String),
     Delete(String),
     Settings(Settings),
+    SyncState(String),
     Flush(Sender<()>),
 }
 
@@ -261,6 +272,7 @@ impl Store {
         let (tx, rx) = mpsc::channel();
         let mut io = Io {
             dir: dir.clone(),
+            sync_state: sync_state_path(&settings),
             settings,
             written: HashMap::new(),
         };
@@ -281,6 +293,7 @@ impl Store {
                 *loaded.lock().unwrap_or_else(|e| e.into_inner()) = Some(Loaded {
                     notes: Vec::new(),
                     settings: default_settings(),
+                    sync_state: None,
                 });
                 waker();
                 None
@@ -294,12 +307,17 @@ impl Store {
         Store {
             dir: notes_dir(),
             tx: None,
-            loaded: Arc::new(Mutex::new(Some(Loaded { notes, settings }))),
+            loaded: Arc::new(Mutex::new(Some(Loaded { notes, settings, sync_state: None }))),
         }
     }
 
     pub fn gate(&self) -> Gate {
         Gate::Open
+    }
+
+    /// Saves the sync engine's state; empty text removes it.
+    pub fn save_sync_state(&self, state: &str) {
+        self.send(Msg::SyncState(state.to_owned()));
     }
 
     pub fn open_vault(
@@ -379,6 +397,7 @@ pub(crate) fn default_settings() -> Settings {
 struct Io {
     dir: PathBuf,
     settings: PathBuf,
+    sync_state: PathBuf,
     /// Hash of each note's body as last read from or written to disk.
     written: HashMap<String, u64>,
 }
@@ -400,9 +419,18 @@ impl Io {
             });
         }
         notes.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.id.cmp(&a.id)));
+        let sync_state = match fs::read_to_string(&self.sync_state) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                eprintln!("markdown-note: cannot read {}: {e}", self.sync_state.display());
+                None
+            }
+        };
         Loaded {
             notes,
             settings: read_settings(&self.settings),
+            sync_state,
         }
     }
 
@@ -477,6 +505,14 @@ impl Io {
                             );
                         }
                     }
+                    Msg::SyncState(state) if state.is_empty() => {
+                        let _ = fs::remove_file(&self.sync_state);
+                    }
+                    Msg::SyncState(state) => {
+                        if let Err(e) = write_atomic(&self.sync_state, state.as_bytes()) {
+                            eprintln!("markdown-note: cannot write {}: {e}", self.sync_state.display());
+                        }
+                    }
                 }
             }
         }
@@ -529,8 +565,13 @@ fn plan(batch: &[Msg]) -> Vec<bool> {
     let mut keep = vec![true; batch.len()];
     let mut saved: HashSet<&str> = HashSet::new();
     let mut settings_later = false;
+    let mut sync_later = false;
     for (i, msg) in batch.iter().enumerate().rev() {
         match msg {
+            Msg::SyncState(_) => {
+                keep[i] = !sync_later;
+                sync_later = true;
+            }
             Msg::Save(id, _) => keep[i] = saved.insert(id),
             Msg::Delete(id) => {
                 saved.remove(id.as_str());
@@ -542,6 +583,7 @@ fn plan(batch: &[Msg]) -> Vec<bool> {
             Msg::Flush(_) => {
                 saved.clear();
                 settings_later = false;
+                sync_later = false;
             }
         }
     }
@@ -618,11 +660,15 @@ pub fn settings_to_json(s: &Settings) -> String {
         .iter()
         .map(|(id, t)| format!("[{}, {t}]", json_str(id)))
         .collect();
-    out.push_str(&format!("  \"opened\": [{}]\n}}\n", opened.join(", ")));
+    out.push_str(&format!("  \"opened\": [{}]", opened.join(", ")));
+    if let Some(url) = &s.sync_url {
+        out.push_str(&format!(",\n  \"sync_url\": {}", json_str(url)));
+    }
+    out.push_str("\n}\n");
     out
 }
 
-fn json_str(s: &str) -> String {
+pub(crate) fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -655,6 +701,7 @@ pub fn settings_from_json(text: &str) -> Option<Settings> {
             ("mode", Json::Str(m)) if !m.is_empty() => s.mode = m,
             ("theme", Json::Str(t)) if !t.is_empty() => s.theme = t,
             ("last_note", Json::Str(id)) => s.last_note = Some(id),
+            ("sync_url", Json::Str(url)) if !url.is_empty() => s.sync_url = Some(url),
             ("pinned", Json::Arr(items)) => {
                 s.pinned = items
                     .into_iter()
@@ -682,14 +729,14 @@ pub fn settings_from_json(text: &str) -> Option<Settings> {
     Some(s)
 }
 
-fn json_u64(n: &str) -> Option<u64> {
+pub(crate) fn json_u64(n: &str) -> Option<u64> {
     n.parse::<u64>().ok().or_else(|| {
         let f = n.parse::<f64>().ok()?;
         (f.is_finite() && f >= 0.0).then_some(f as u64)
     })
 }
 
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Num(String),
@@ -703,6 +750,11 @@ const MAX_DEPTH: usize = 32;
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+}
+
+/// Parses a JSON document; `None` unless it is well formed.
+pub(crate) fn parse_json(text: &str) -> Option<Json> {
+    Parser::parse(text)
 }
 
 impl Parser<'_> {
@@ -1064,6 +1116,7 @@ mod tests {
             pinned: vec!["ünïcødé ✓ 🎉".into(), "tab\there\nline\u{1}".into()],
             opened: vec![("a".into(), 1_766_620_800), ("b".into(), u64::MAX)],
             theme: "tokyonight-storm".into(),
+            sync_url: Some("https://notes.example.workers.dev".into()),
         };
         assert_eq!(
             settings_from_json(&settings_to_json(&settings)),

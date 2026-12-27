@@ -1,10 +1,10 @@
 //! Keeping notes in sync across devices: per-note revisions checked by the server, and a
 //! line-based three-way merge when two devices edited the same note. Transport-agnostic: the
 //! caller moves [`Push`]es and [`Change`]s to and from the server.
-// Not wired to a server or the app yet.
-#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
+
+use crate::store::{Json, json_str, json_u64, parse_json};
 
 /// A note as the server holds it. Revisions come from one counter per account, so they also
 /// order changes across notes. `body` is `None` once the note is deleted.
@@ -59,6 +59,60 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The state as JSON, for keeping between launches. It holds note bodies in the clear, so it
+    /// goes wherever this device's notes go: next to them on disk, sealed in the browser.
+    pub fn to_json(&self) -> String {
+        let mut ids: Vec<&String> = self.synced.keys().collect();
+        ids.sort();
+        let notes: Vec<String> = ids
+            .into_iter()
+            .map(|id| {
+                let s = &self.synced[id];
+                let body = s.body.as_deref().map_or("null".to_owned(), json_str);
+                format!("[{},{},{body}]", json_str(id), s.rev)
+            })
+            .collect();
+        format!("{{\"v\":1,\"cursor\":{},\"notes\":[{}]}}", self.cursor, notes.join(","))
+    }
+
+    pub fn from_json(text: &str) -> Option<Engine> {
+        let Json::Obj(fields) = parse_json(text)? else { return None };
+        let mut engine = Engine::default();
+        let mut version = None;
+        for (key, value) in fields {
+            match (key.as_str(), value) {
+                ("v", Json::Num(n)) => version = json_u64(&n),
+                ("cursor", Json::Num(n)) => engine.cursor = json_u64(&n)?,
+                ("notes", Json::Arr(items)) => {
+                    for item in items {
+                        let Json::Arr(parts) = item else { return None };
+                        let Ok([Json::Str(id), Json::Num(rev), body]) = <[Json; 3]>::try_from(parts) else {
+                            return None;
+                        };
+                        let body = match body {
+                            Json::Str(b) => Some(b),
+                            Json::Null => None,
+                            _ => return None,
+                        };
+                        engine.synced.insert(id, Synced { rev: json_u64(&rev)?, body });
+                    }
+                }
+                _ => {}
+            }
+        }
+        (version == Some(1)).then_some(engine)
+    }
+
+    /// Whether the server has ever had this note.
+    pub fn knows(&self, id: &str) -> bool {
+        self.synced.contains_key(id)
+    }
+
+    /// Every note the server has had, deleted ones included.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.synced.keys().map(String::as_str)
+    }
+
     /// Ask the server for changes with a revision above this.
     pub fn cursor(&self) -> u64 {
         self.cursor
@@ -547,6 +601,21 @@ mod tests {
         a.sync(&mut server);
         assert_eq!(a.notes["n"], "y\n");
         assert_eq!(a.engine.cursor(), server.rev);
+    }
+
+    #[test]
+    fn state_round_trips_through_json() {
+        let (mut server, mut a, _) = pair("n", "line \"quoted\"\n\ttab ✓\n");
+        a.notes.insert("gone".into(), "x\n".into());
+        a.sync(&mut server);
+        a.notes.remove("gone");
+        a.sync(&mut server);
+        let text = a.engine.to_json();
+        assert_eq!(Engine::from_json(&text), Some(a.engine.clone()));
+        assert!(text.contains("null"), "a deleted note keeps its tombstone");
+        assert_eq!(Engine::from_json("{\"v\":2,\"cursor\":1,\"notes\":[]}"), None);
+        assert_eq!(Engine::from_json("not json"), None);
+        assert_eq!(Engine::from_json(&Engine::default().to_json()), Some(Engine::default()));
     }
 
     #[test]

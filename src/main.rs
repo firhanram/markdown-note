@@ -9,7 +9,11 @@ mod highlight;
 mod icons;
 #[cfg(target_arch = "wasm32")]
 mod idb;
+#[cfg(not(target_arch = "wasm32"))]
+mod link;
 mod live;
+mod net;
+mod remote;
 mod rules;
 mod runner;
 mod slash;
