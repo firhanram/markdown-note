@@ -1,17 +1,30 @@
-//! Notes on disk: one Markdown file per note, written off the UI thread.
+//! Notes on disk: one Markdown file per note, written off the UI thread. In a browser the
+//! same [`Store`] API is backed by IndexedDB (see [`crate::idb`]).
 #![allow(dead_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::hash::{DefaultHasher, Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, TryLockError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
+use rune::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(target_arch = "wasm32")]
+pub use crate::idb::Store;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -42,7 +55,9 @@ pub struct Loaded {
 
 const DIR_ENV: &str = "MARKDOWN_NOTE_DIR";
 const APP_ID: &str = "dev.markdown-note";
+#[cfg(not(target_arch = "wasm32"))]
 const TRASH: &str = ".trash";
+#[cfg(not(target_arch = "wasm32"))]
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The notes folder: `$MARKDOWN_NOTE_DIR`, else `<platform data dir>/dev.markdown-note/notes`.
@@ -206,6 +221,7 @@ pub fn valid_id(id: &str) -> bool {
         && !id.contains(['/', '\\', ':', '\0'])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Msg {
     Save(String, String),
     Delete(String),
@@ -213,12 +229,14 @@ enum Msg {
     Flush(Sender<()>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Store {
     dir: PathBuf,
     tx: Option<Sender<Msg>>,
     loaded: Arc<Mutex<Option<Loaded>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Store {
     /// Starts the IO thread and begins loading; `waker` is called when the load lands.
     pub fn start(waker: Waker) -> Store {
@@ -317,7 +335,7 @@ impl Store {
     }
 }
 
-fn check_id(id: &str) -> bool {
+pub(crate) fn check_id(id: &str) -> bool {
     let ok = valid_id(id);
     if !ok {
         eprintln!("markdown-note: rejected note id {id:?}");
@@ -325,7 +343,7 @@ fn check_id(id: &str) -> bool {
     ok
 }
 
-fn default_settings() -> Settings {
+pub(crate) fn default_settings() -> Settings {
     Settings {
         mode: "edit".to_string(),
         theme: crate::theme::DEFAULT.to_string(),
@@ -333,6 +351,7 @@ fn default_settings() -> Settings {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Io {
     dir: PathBuf,
     settings: PathBuf,
@@ -340,6 +359,7 @@ struct Io {
     written: HashMap<String, u64>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Io {
     fn load(&mut self) -> Loaded {
         if let Err(e) = fs::create_dir_all(&self.dir) {
@@ -480,6 +500,7 @@ impl Io {
 
 /// Which messages of a batch still need doing: a save is dropped when a later save of the same
 /// note follows with no delete or flush between, and settings likewise. Flushes are barriers.
+#[cfg(not(target_arch = "wasm32"))]
 fn plan(batch: &[Msg]) -> Vec<bool> {
     let mut keep = vec![true; batch.len()];
     let mut saved: HashSet<&str> = HashSet::new();
@@ -503,14 +524,17 @@ fn plan(batch: &[Msg]) -> Vec<bool> {
     keep
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn hash(body: &str) -> u64 {
     let mut h = DefaultHasher::new();
     body.hash(&mut h);
     h.finish()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
@@ -536,6 +560,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_settings(path: &Path) -> Settings {
     match fs::read_to_string(path) {
         Ok(text) => settings_from_json(&text).unwrap_or_else(|| {

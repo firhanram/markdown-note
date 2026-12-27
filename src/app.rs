@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use rune::time::{SystemTime, UNIX_EPOCH};
 use rune::{ColorScheme, TextEdit, Tx, WakeKey, Waker, WindowHandle};
 
 use crate::highlight::{self, Decorations};
@@ -15,6 +16,9 @@ use crate::slash::{self, Trigger};
 use crate::store::{self, Note, Settings, Store};
 use crate::theme::{self, Flavor};
 use crate::ui;
+
+/// Floating windows, Finder, the notes folder and running code exist only in the desktop app.
+pub const DESKTOP: bool = cfg!(not(target_arch = "wasm32"));
 
 const SAVE_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
@@ -45,6 +49,7 @@ fn float_window(h: &WindowHandle, on: bool) {
 
 /// Remembers the native window (it may be recreated) and re-applies the floating level and
 /// appearance to it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn attach_window(handle: &WindowHandle) {
     WINDOW.with(|w| *w.borrow_mut() = Some(handle.clone()));
     apply_floating(FLOATING.with(std::cell::Cell::get));
@@ -165,6 +170,8 @@ pub struct App {
     held: Option<(u64, (usize, usize))>,
     last_caret: usize,
     math: rune_kit::math::Client,
+    /// Readiness of the Mermaid and syntax modules a browser loads after the first frame.
+    web_modules: u64,
     waker: Option<Waker>,
     /// Output of code blocks run in the current note, by [`live::Runnable::key`].
     pub runs: HashMap<String, Run>,
@@ -206,6 +213,7 @@ impl App {
             held: None,
             last_caret: 0,
             math: rune_kit::math::Client::default(),
+            web_modules: 0,
             waker: None,
             runs: HashMap::new(),
         }
@@ -213,6 +221,10 @@ impl App {
 
     pub fn setup(&mut self, waker: Waker) {
         self.math.set_waker(waker.clone());
+        let wake = waker.clone();
+        rune_kit::mermaid::set_web_waker(move || wake());
+        let wake = waker.clone();
+        rune_kit::syntax::set_web_waker(move || wake());
         self.waker = Some(waker.clone());
         if self.store.is_none() {
             self.store = Some(if self.demo {
@@ -650,6 +662,11 @@ impl App {
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.poll_store() | self.math.changed();
+        let web_modules = rune_kit::mermaid::web_ready_generation() + rune_kit::syntax::web_ready_generation();
+        if web_modules != self.web_modules {
+            self.web_modules = web_modules;
+            changed = true;
+        }
         for run in self.runs.values() {
             changed |= run.take_changed();
         }

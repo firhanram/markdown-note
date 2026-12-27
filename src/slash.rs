@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 
 use std::ops::Range;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use rune::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group { Text, Lists, Blocks, Diagrams, Insert }

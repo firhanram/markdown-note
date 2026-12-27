@@ -6,6 +6,8 @@ mod app;
 mod demo;
 mod highlight;
 mod icons;
+#[cfg(target_arch = "wasm32")]
+mod idb;
 mod live;
 mod rules;
 mod runner;
@@ -74,11 +76,10 @@ fn main() {
         scenes: demo::SCENES,
         ..AppSpec::new("Untitled", (680.0, 480.0), App::init, ui::view)
     };
-    rune::App::new(spec)
-        .titlebar(Titlebar::new(ui::TITLEBAR_H))
-        .color_scheme(ColorScheme::System)
-        .on_window(app::attach_window)
-        .on_key_capture(shortcut)
+    let app = rune::App::new(spec).titlebar(Titlebar::new(ui::TITLEBAR_H)).color_scheme(ColorScheme::System);
+    #[cfg(not(target_arch = "wasm32"))]
+    let app = app.on_window(app::attach_window);
+    app.on_key_capture(shortcut)
         .on_quit(|s, _| s.quit_flush())
         .on_close(|s, _| s.quit_flush())
         .run();

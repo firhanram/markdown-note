@@ -176,6 +176,9 @@ fn mermaid_error(body: &str, f: &Flavor) -> Option<MermaidProblem> {
         None
     } else {
         Some(match rune_kit::mermaid::try_svg_bare(body, &style(f)) {
+            // In a browser mermaid.wasm loads after the first frame; remembering this would keep
+            // the error after the diagram can draw.
+            Err(rune_kit::mermaid::MermaidError::ModuleUnavailable) => return None,
             Err(rune_kit::mermaid::MermaidError::Empty) => MermaidProblem::Empty,
             Err(e) => MermaidProblem::Invalid(e.to_string()),
             Ok(_) => MermaidProblem::Invalid("diagram could not be drawn".into()),

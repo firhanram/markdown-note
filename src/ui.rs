@@ -98,14 +98,14 @@ fn titlebar(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
                 .child(text(title).key("title").font(TITLE).color(f.subtext1).truncate())
                 .child(if s.dirty { el().size(6.0, 6.0).radius(3.0).fill(f.overlay0) } else { el() }),
         );
-    let buttons = row()
-        .key("title-buttons")
-        .gap(2.0)
-        .center_y()
-        .child(
+    let mut buttons = row().key("title-buttons").gap(2.0).center_y();
+    if app::DESKTOP {
+        buttons = buttons.child(
             icon_button("float", &icons::FLOAT, if floating { "Stop Floating" } else { "Float on Top" }, &["⇧", "⌘", "F"], floating, f)
                 .on_press(|s: &mut App, tx: &mut Tx| s.toggle_floating(tx)),
-        )
+        );
+    }
+    let buttons = buttons
         .child(
             icon_button("open-palette", &icons::COMMAND, "Actions", &["⌘", "K"], s.overlay == Overlay::Palette, f)
                 .on_press(|s: &mut App, tx: &mut Tx| s.open_overlay(Overlay::Palette, tx)),
@@ -161,7 +161,7 @@ fn footer(s: &App, f: &Flavor) -> El {
     let words = s.word_count();
     let label = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
     let mut right = row().gap(10.0).center_y();
-    if s.settings.floating {
+    if app::DESKTOP && s.settings.floating {
         right = right.child(
             row()
                 .key("floating-chip")
@@ -886,7 +886,11 @@ fn fuzzy(hay: &str, needle: &str) -> bool {
 
 fn palette_matches(query: &str) -> Vec<&'static ActionInfo> {
     let q = query.trim();
-    let mut out: Vec<&ActionInfo> = ACTIONS.iter().filter(|a| q.is_empty() || fuzzy(a.title, q)).collect();
+    let mut out: Vec<&ActionInfo> = ACTIONS
+        .iter()
+        .filter(|a| app::DESKTOP || !matches!(a.action, Action::ToggleFloat | Action::Reveal))
+        .filter(|a| q.is_empty() || fuzzy(a.title, q))
+        .collect();
     if !q.is_empty() {
         let ql = q.to_lowercase();
         out.sort_by_key(|a| !a.title.to_lowercase().contains(&ql));
@@ -1024,15 +1028,15 @@ fn thousands(n: usize) -> String {
 fn browser(s: &App, f: &Flavor) -> El {
     let list_idx = s.browse_list();
     let visible = s.notes.iter().enumerate().filter(|(i, n)| *i == s.current || !n.body.trim().is_empty()).count();
-    let header = row()
+    let mut header = row()
         .h(34.0)
         .px(18.0)
         .center_y()
         .child(text("Notes").font(UI_MEDIUM).color(f.subtext0))
         .child(spacer())
-        .child(text(format!("{}/{} Notes", list_idx.len(), visible)).font(UI).color(f.overlay1))
-        .child(el().w(8.0))
-        .child(
+        .child(text(format!("{}/{} Notes", list_idx.len(), visible)).font(UI).color(f.overlay1));
+    if app::DESKTOP {
+        header = header.child(el().w(8.0)).child(
             row()
                 .key("notes-folder")
                 .role("button")
@@ -1045,6 +1049,7 @@ fn browser(s: &App, f: &Flavor) -> El {
                 .help(format!("Notes are Markdown files in {}", store::notes_dir().display()))
                 .on_press(|s: &mut App, tx: &mut Tx| s.reveal(tx)),
         );
+    }
     let mut list = col().key("overlay-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default()).pb(6.0);
     for (row_i, &i) in list_idx.iter().enumerate() {
         let note = &s.notes[i];
@@ -1256,23 +1261,25 @@ fn settings_page(s: &App, f: &Flavor) -> El {
         reveal,
         f,
     );
+    let mut sections = col()
+        .w_full()
+        .px(SETTINGS_PAD)
+        .pt(8.0)
+        .pb(32.0)
+        .gap(28.0)
+        .child(section("settings-appearance", "Appearance", theme_setting(s, f), f));
+    if app::DESKTOP {
+        sections = sections
+            .child(section("settings-window", "Window", group(floating, f), f))
+            .child(section("settings-notes", "Notes", group(notes, f), f));
+    }
     let body = col()
         .key("settings")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .w_full()
-                .px(SETTINGS_PAD)
-                .pt(8.0)
-                .pb(32.0)
-                .gap(28.0)
-                .child(section("settings-appearance", "Appearance", theme_setting(s, f), f))
-                .child(section("settings-window", "Window", group(floating, f), f))
-                .child(section("settings-notes", "Notes", group(notes, f), f)),
-        );
+        .child(sections);
     col().key("settings-page").role("region").label("Settings").w_full().grow(1.0).min_h(0.0).child(body)
 }
 

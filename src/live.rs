@@ -942,7 +942,7 @@ impl Projector<'_> {
         }
         self.out.fills.push(self.code_fill(ls, block_end));
         let code = next.min(body_end)..trim_newline(b, next.min(body_end), body_end);
-        match Lang::from_tag(lang) {
+        match Lang::from_tag(lang).filter(|_| crate::app::DESKTOP) {
             Some(lang) if !self.src[code.clone()].trim().is_empty() => {
                 // The run bar takes the room the gap would have reserved below the block.
                 if ls > 0 {

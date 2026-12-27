@@ -59,6 +59,18 @@ scripts/bundle-macos.sh /Applications # or install somewhere else
 
 Run it again after pulling changes to update the installed app.
 
+### In a browser
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked   # must match wasm-bindgen in Cargo.lock
+scripts/build-web.sh                                         # writes target/web
+python3 -m http.server 8000 -d target/web                    # then open http://localhost:8000
+```
+
+The browser version keeps notes in IndexedDB. Floating, Reveal in Finder, the notes folder
+and running code blocks are desktop-only.
+
 ## Where notes live
 
 | | Path |
@@ -113,6 +125,7 @@ target/debug/markdown-note --list-scenes
 | `src/slash.rs` | The `/` block catalog, filtering and expansion |
 | `src/runner.rs` | Runs code blocks with the interpreter or compiler installed and collects their output |
 | `src/store.rs` | Notes on disk, written on a background thread |
+| `src/idb.rs` | The browser build's notes store, in IndexedDB |
 | `src/sync.rs` | Syncing notes between devices: revisions and three-way merge (not wired up yet) |
 | `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |
 | `src/demo.rs` | Headless scenes used for screenshots |
