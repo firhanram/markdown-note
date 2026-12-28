@@ -566,3 +566,47 @@ fn sync_settings_png() {
         std::fs::write(format!("{dir}/{name}.png"), rune::encode_png_rgba8(w, h, &px.rgba()).expect("png")).unwrap();
     }
 }
+
+fn callout_fill(doc: &str) -> [f32; 4] {
+    let (rt, _) = live_doc(doc, doc.len());
+    let fills: Vec<_> = rt.instances.iter().filter(|q| q.kind() == Some(rune::render::Kind::Rect) && q.radii[0] > 10.0 && q.rect[2] > 500.0).collect();
+    assert_eq!(fills.len(), 1, "one callout background");
+    fills[0].rect
+}
+
+#[test]
+fn a_new_callouts_empty_body_line_sits_inside_its_background() {
+    assert_eq!(callout_fill("> [!TIP]\n> ")[3], callout_fill("> [!TIP]\n> x")[3]);
+}
+
+#[test]
+fn a_quote_started_after_leaving_a_callout_stays_out_of_it() {
+    let doc = "> [!TIP]\n> asdas";
+    let (mut rt, mut t) = live_doc(doc, doc.len());
+    press(&mut rt, &mut t, Key::Enter);
+    press(&mut rt, &mut t, Key::Enter);
+    typ(&mut rt, &mut t, "> q");
+    let text = rt.state.editor.text.clone();
+    let c = crate::live::callouts(&text, crate::theme::flavor(true));
+    assert_eq!(&text[c[0].source.clone()], "> [!TIP]\n> asdas", "{text:?}");
+}
+
+fn caret_y(rt: &Runtime<App>) -> f32 {
+    let carets: Vec<_> = rt.instances.iter().filter(|q| q.kind() == Some(rune::render::Kind::Rect) && q.rect[2] < 6.0 && q.rect[3] > 20.0).map(|q| q.rect).collect();
+    carets[0][1]
+}
+
+#[test]
+fn leaving_a_callout_adds_no_visible_gap_and_backspace_returns_into_it() {
+    let doc = "> [!TIP]\n> asdas";
+    let (mut rt, mut t) = live_doc(doc, doc.len());
+    let inside = caret_y(&rt);
+    press(&mut rt, &mut t, Key::Enter);
+    press(&mut rt, &mut t, Key::Enter);
+    let outside = caret_y(&rt);
+    let line = 25.0 * 2.0;
+    let gap = crate::live::BLOCK_GAP * 2.0;
+    assert!(outside - inside <= line + gap + 1.0, "only the callout's gap separates it: {inside} -> {outside}");
+    press(&mut rt, &mut t, Key::Backspace);
+    assert_eq!(rt.state.editor.text, doc);
+}

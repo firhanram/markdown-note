@@ -116,6 +116,11 @@ pub fn on_enter(text: &str, sel: (usize, usize)) -> Option<Edit> {
                 return None;
             }
             if content_blank {
+                if line.quote_depth == 1 && line.start > 0 && line_at(text, line.start - 1).quote_depth > 0 {
+                    // Without a blank line, whatever is typed next joins the quote above.
+                    let caret = line.start + nl.len();
+                    return Some(Edit { replace: line.start..line.end, text: nl.to_string(), selection: (caret, caret) });
+                }
                 let gt = last_gt(text, &line);
                 return Some(Edit { replace: gt..line.end, text: String::new(), selection: (gt, gt) });
             }
@@ -154,6 +159,16 @@ pub fn on_backspace(text: &str, sel: (usize, usize)) -> Option<Edit> {
             }
         }
         Marker::None if line.quote_depth > 0 => strip(last_gt(text, &line)..line.quote_end),
+        Marker::None if s == line.start && line.start > 0 => {
+            // Live hides the blank line that ends a quote, so step over it rather than into it:
+            // a caret left just below the quote would join it on the next `>`.
+            let blank = line_at(text, line.start - 1);
+            if !blank.is_blank(text) || blank.start == 0 || line_at(text, blank.start - 1).quote_depth == 0 {
+                return None;
+            }
+            let q = line_at(text, blank.start - 1).end;
+            Some(Edit { replace: q..s, text: String::new(), selection: (q, q) })
+        }
         Marker::None => None,
     }
 }
@@ -1164,7 +1179,9 @@ mod tests {
         assert_eq!(enter("> > hi^"), "> > hi\n> > ^");
         assert_eq!(enter(">hi^"), ">hi\n> ^");
         assert_eq!(enter("> h^i"), "> h\n> ^i");
-        assert_eq!(enter("> hi\n> ^"), "> hi\n^");
+        assert_eq!(enter("> hi\n> ^"), "> hi\n\n^");
+        assert_eq!(enter("> hi\n> ^\n> more"), "> hi\n\n^\n> more");
+        assert_eq!(enter("> ^"), "^");
         assert_eq!(enter("> > ^"), "> ^");
         assert_eq!(enter("> [!NOTE] Title^"), "> [!NOTE] Title\n> ^");
         assert_eq!(enter("> - a^"), "> - a\n> - ^");
@@ -1242,6 +1259,8 @@ mod tests {
         assert_eq!(back("> ## ^h"), "> ^h");
         assert_eq!(back("> ^"), "^");
         assert_eq!(back("> [!NOTE]\n> ^body"), "> [!NOTE]\n^body");
+        assert_eq!(back("> q\n\n^"), "> q^");
+        assert_eq!(back("> q\n\n^text"), "> q^text");
     }
 
     #[test]
@@ -1254,6 +1273,8 @@ mod tests {
         assert_eq!(back("```\n- ^a\n```"), "None");
         assert_eq!(back("-^ a"), "None");
         assert_eq!(back("- 日本^"), "None");
+        assert_eq!(back("q\n\n^"), "None");
+        assert_eq!(back("> q\n\n\n^"), "None");
     }
 
     #[test]

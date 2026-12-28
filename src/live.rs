@@ -1171,9 +1171,15 @@ impl Projector<'_> {
         let mut inline_start = p.lead;
         let mut inline_end = le;
 
+        let after_quote = p.quote.is_none() && self.quote.is_some();
         match p.quote {
             Some(q) => {
-                self.hide(ls, q);
+                if p.lead >= le {
+                    // A fully hidden line has no extent, so the quote's fill would stop above it.
+                    self.replace(ls, le, "\u{200B}".to_string());
+                } else {
+                    self.hide(ls, q);
+                }
                 match &mut self.quote {
                     Some((_, e, _)) => *e = le,
                     None => {
@@ -1207,6 +1213,12 @@ impl Projector<'_> {
         }
 
         if p.lead >= le {
+            if after_quote && ls == le && next > le && !self.touches(ls, le) {
+                // Markdown needs this blank line to end the quote, but the block's own gap already
+                // separates it, so drawn at full height it reads as a double gap.
+                self.hide(le, next);
+                return next;
+            }
             if TIGHTEN_BLANK_LINES && p.quote.is_none() && ls == le && next > le && !self.touches(ls, next) {
                 self.push(le, next, Style { size: Some(BLANK_LINE_SIZE), ..Style::default() });
             }
@@ -1854,7 +1866,7 @@ mod tests {
     fn quotes_hidden_with_bar() {
         let src = "> quoted\n> > more\n\nafter";
         let l = proj(src, 0);
-        assert_eq!(view(src, &l), "quoted\nmore\n\nafter");
+        assert_eq!(view(src, &l), "quoted\nmore\nafter");
         assert_eq!(l.fills.len(), 1);
         assert_eq!(l.fills[0].start, 0);
         assert_eq!(l.fills[0].end as usize, src.find("\n\n").unwrap());
@@ -1906,7 +1918,7 @@ mod tests {
     fn callouts_replaced_and_tinted() {
         let src = "> [!NOTE]\n> body\n\n> [!warning]- Careful now\n> x";
         let l = proj(src, 0);
-        assert_eq!(view(src, &l), "ⓘ Note\nbody\n\n⚠ Careful now\nx");
+        assert_eq!(view(src, &l), "ⓘ Note\nbody\n⚠ Careful now\nx");
         assert_eq!(l.fills.len(), 2);
         assert_eq!(l.fills[0].left_bar, None);
         assert!(l.fills[0].bg.is_some());
