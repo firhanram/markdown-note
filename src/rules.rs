@@ -76,6 +76,9 @@ pub fn on_enter(text: &str, sel: (usize, usize)) -> Option<Edit> {
     }
     let c = s;
     if let Some(cells) = table_cells(text, &line) {
+        if is_trailing_empty_row(text, &line, &cells) {
+            return Some(Edit { replace: line.start..line.end, text: String::new(), selection: (line.start, line.start) });
+        }
         if text[c..line.end].trim().is_empty() {
             return Some(new_row(text, &line, cells.len(), nl));
         }
@@ -871,6 +874,14 @@ fn is_delim_row(text: &str, cells: &[Range<usize>]) -> bool {
     })
 }
 
+/// The table's last row with every cell blank: Enter there leaves the table, like on an empty
+/// list item.
+fn is_trailing_empty_row(text: &str, line: &Line, cells: &[Range<usize>]) -> bool {
+    cells.iter().all(|r| text[r.clone()].trim().is_empty())
+        && prev_line(text, line).is_some_and(|p| table_cells(text, &p).is_some())
+        && !next_line(text, line).is_some_and(|n| table_cells(text, &n).is_some())
+}
+
 /// Insert an empty row with `n` cells after `line` (after the delimiter row when `line` is the header).
 fn new_row(text: &str, line: &Line, n: usize, nl: &str) -> Edit {
     let mut at = *line;
@@ -1223,6 +1234,10 @@ mod tests {
         assert_eq!(enter("| a | b^"), "| a | b\n| ^ |  |");
         assert_eq!(enter("| a \\| x | b |^"), "| a \\| x | b |\n| ^ |  |");
         assert_eq!(enter("| a^ | b |"), "None");
+        assert_eq!(enter("| a | b |\n|---|---|\n| ^ |  |"), "| a | b |\n|---|---|\n^");
+        assert_eq!(enter("| a | b |\n|---|---|\n|  |  |^\n\nnext"), "| a | b |\n|---|---|\n^\n\nnext");
+        assert_eq!(enter("| a | b |\n|---|---|\n| ^ |  |\n| c | d |"), "None");
+        assert_eq!(enter("| ^ |  |\n|---|---|"), "None");
     }
 
     #[test]

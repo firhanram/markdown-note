@@ -509,6 +509,7 @@ fn editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let sel = s.editor.range();
     if s.mode == Mode::Live
         && sel.0 == sel.1
+        && !(ev.key == Key::Backspace && blank_line_below_block(s, sel.0).is_some())
         && let Some(into) = hidden_block_edge(s, &ev.key, sel.0)
     {
         s.enter_block(into, tx);
@@ -517,6 +518,10 @@ fn editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.mode == Mode::Live && sel.0 == sel.1 {
         let caret = sel.0;
         match ev.key {
+            Key::Backspace if let Some(edit) = blank_line_below_block(s, caret) => {
+                s.apply_edit(edit, tx);
+                return true;
+            }
             Key::Backspace if let Some(to) = hidden_line_tail(s, caret) => {
                 s.editor.set_caret(to);
                 return true;
@@ -616,6 +621,19 @@ fn delete_to_content_start(s: &mut App, whole_line: bool, tx: &mut Tx) -> bool {
     };
     s.apply_edit(rules::Edit { replace: from..a, text: String::new(), selection: (from, from) }, tx);
     true
+}
+
+/// Backspace on an empty line right below a rendered block removes that line, so the space under
+/// a table or diagram can be closed up without opening the block's source.
+fn blank_line_below_block(s: &App, caret: usize) -> Option<rules::Edit> {
+    let text = &s.editor.text;
+    let (nl, _) = newline_before(text, caret)?;
+    let next = newline_len_after(text, caret)?;
+    s.live_now().blocks.iter().any(|b| !b.editing && b.source.end == nl).then(|| rules::Edit {
+        replace: caret..caret + next,
+        text: String::new(),
+        selection: (caret, caret),
+    })
 }
 
 /// Backspace just after a rendered block (or Delete just before it) would remove the whole hidden
