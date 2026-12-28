@@ -1058,6 +1058,7 @@ fn slash_menu(s: &App, cx: &mut Cx<App>, f: &Flavor, caret: [f32; 4]) -> El {
     }
     col()
         .key("slash-menu")
+        .preserve_focus_on_press(true)
         .anchored_rect(caret, Side::Bottom, Align::Start, 8.0)
         .anchored_margin(10.0)
         .radius(12.0)

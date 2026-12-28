@@ -610,3 +610,28 @@ fn leaving_a_callout_adds_no_visible_gap_and_backspace_returns_into_it() {
     press(&mut rt, &mut t, Key::Backspace);
     assert_eq!(rt.state.editor.text, doc);
 }
+
+#[test]
+fn clicking_a_slash_item_renders_like_enter() {
+    let render = |click: bool| {
+        let (mut rt, mut t) = focused_empty_note();
+        typ(&mut rt, &mut t, "intro\n\n/h4");
+        if click {
+            let (x, y) = rt.find("slash-h4").expect("item drawn");
+            rt.pointer_move(x, y);
+            step(&mut rt, &mut t);
+            rt.pointer_down(x, y);
+            step(&mut rt, &mut t);
+            rt.pointer_up(x, y);
+        } else {
+            rt.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        }
+        for _ in 0..10 {
+            step(&mut rt, &mut t);
+        }
+        typ(&mut rt, &mut t, "Title");
+        let s = &rt.state;
+        (s.editor.text.clone(), s.editor.range(), s.editor.focused)
+    };
+    assert_eq!(render(true), render(false));
+}
