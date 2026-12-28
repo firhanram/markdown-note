@@ -183,6 +183,7 @@ target/debug/markdown-note --list-scenes
 | `src/sync.rs` | Syncing notes between devices: revisions and three-way merge |
 | `src/remote.rs` | The sync client: what goes over the wire, and when to sync |
 | `src/net.rs` | HTTP and WebSocket transport to the sync server (threads on desktop, `fetch` in a browser) |
+| `src/pictures.rs` | Loads the pictures notes embed (`![alt](src)`) for Read and Live (ureq on desktop, the browser on the web) |
 | `src/link.rs` | Linking the desktop to a sync server and keeping its key in the Keychain |
 | `web/worker/index.js` | The sync server: a Worker and its Durable Object |
 | `src/theme.rs` | Theme palettes (in Catppuccin's 26 roles) mapped onto Rune and rune-kit |

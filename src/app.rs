@@ -225,6 +225,7 @@ pub struct App {
     /// The window title last set (the browser tab's, on the web).
     window_title: String,
     waker: Option<Waker>,
+    pub pictures: Option<crate::pictures::Pictures>,
     /// Output of code blocks run in the current note, by [`live::Runnable::key`].
     pub runs: HashMap<String, Run>,
     pub sync: Option<Client>,
@@ -276,6 +277,7 @@ impl App {
             web_modules: 0,
             window_title: String::new(),
             waker: None,
+            pictures: None,
             runs: HashMap::new(),
             sync: None,
             sync_state: None,
@@ -293,6 +295,7 @@ impl App {
         let wake = waker.clone();
         rune_kit::syntax::set_web_waker(move || wake());
         self.waker = Some(waker.clone());
+        self.pictures.get_or_insert_with(|| crate::pictures::Pictures::new(waker.clone()));
         if self.store.is_none() {
             self.store = Some(if self.demo {
                 Store::memory(Vec::new(), Settings::default())
@@ -749,6 +752,7 @@ impl App {
             changed |= self.poll_passkey(tx);
         }
         changed |= self.poll_store() | self.math.changed();
+        changed |= self.pictures.as_ref().is_some_and(|p| p.changed());
         let web_modules = rune_kit::mermaid::web_ready_generation() + rune_kit::syntax::web_ready_generation();
         if web_modules != self.web_modules {
             self.web_modules = web_modules;

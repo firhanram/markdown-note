@@ -15,6 +15,7 @@ mod live;
 mod net;
 #[cfg(target_arch = "wasm32")]
 mod passkey;
+mod pictures;
 mod remote;
 mod rules;
 mod runner;

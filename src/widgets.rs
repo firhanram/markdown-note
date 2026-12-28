@@ -1,4 +1,5 @@
-//! Rendered block widgets shown inside the live editor (tables, Mermaid diagrams, math, dividers).
+//! Rendered block widgets shown inside the live editor (tables, Mermaid diagrams, math, dividers,
+//! images).
 #![allow(dead_code)]
 
 use std::cell::RefCell;
@@ -9,6 +10,7 @@ use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::live::BlockKind;
+use crate::pictures::Pictures;
 use crate::theme::{self, Flavor};
 
 const RADIUS: f32 = 8.0;
@@ -17,12 +19,13 @@ const CAPTION: f32 = 11.0;
 /// Render one block. `key` is unique per block; `source` is the block's Markdown (fences
 /// included); `editing` is true while its source is visible above (show a compact live preview
 /// then). The caller attaches the press handler that moves the caret into the block.
-pub fn block(kind: BlockKind, key: &str, source: &str, editing: bool, f: &Flavor) -> El {
+pub fn block(kind: BlockKind, key: &str, source: &str, editing: bool, pictures: Option<&Pictures>, f: &Flavor) -> El {
     match kind {
         BlockKind::Table => table(key, source, f),
         BlockKind::Mermaid => mermaid(key, source, editing, f),
         BlockKind::Math => math(key, source, editing, f),
         BlockKind::Divider => divider(key, f),
+        BlockKind::Image => image(key, source, pictures, f),
     }
 }
 
@@ -148,6 +151,14 @@ fn math(key: &str, source: &str, editing: bool, f: &Flavor) -> El {
     root.child(col().w_full().items_center().py(6.0).child(card))
 }
 
+fn image(key: &str, source: &str, pictures: Option<&Pictures>, f: &Flavor) -> El {
+    let mut md = Markdown::new(source.trim()).key(format!("{key}-md")).style(style(f).image_margin(6.0, 6.0));
+    if let Some(p) = pictures.cloned() {
+        md = md.images(move |src| p.get(src));
+    }
+    col().key(key).w_full().px(crate::live::BLOCK_PAD_X).cursor(Cursor::Pointer).child(md.build(&theme::kit(f)))
+}
+
 fn divider(key: &str, f: &Flavor) -> El {
     col().key(key).w_full().py(10.0).cursor(Cursor::Pointer).child(el().w_full().h(1.0).fill(f.surface1))
 }
@@ -235,7 +246,7 @@ mod tests {
         let f = theme::flavor(s.dark);
         let mut c = col().key("page").w_full().padding(24.0).gap(8.0).fill(f.base);
         for (kind, key, src, editing) in blocks() {
-            c = c.child(block(kind, key, src, editing, f));
+            c = c.child(block(kind, key, src, editing, None, f));
         }
         col().w_full().h_full().fill(f.base).child(c.max_w(560.0))
     }

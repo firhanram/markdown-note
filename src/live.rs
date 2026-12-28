@@ -17,6 +17,7 @@ pub enum BlockKind {
     Mermaid,
     Math,
     Divider,
+    Image,
 }
 
 /// A block shown as a rendered widget (via `El::line_widget_auto`) instead of its source.
@@ -82,6 +83,7 @@ impl BlockKind {
             BlockKind::Mermaid => "mermaid",
             BlockKind::Math => "math",
             BlockKind::Divider => "divider",
+            BlockKind::Image => "image",
         }
     }
 }
@@ -102,7 +104,7 @@ pub fn project(src: &str, selection: (usize, usize), f: &Flavor) -> Live {
         delims: Vec::new(),
         quote: None,
         lists: Vec::new(),
-        ordinals: [0; 4],
+        ordinals: [0; 5],
     };
     p.run();
     p.finish()
@@ -272,7 +274,7 @@ struct Projector<'a> {
     /// Open quote run: (start, end, callout tint).
     quote: Option<(usize, usize, Option<Color>)>,
     lists: Vec<usize>,
-    ordinals: [usize; 4],
+    ordinals: [usize; 5],
 }
 
 #[inline]
@@ -361,6 +363,19 @@ fn find_ticks(b: &[u8], from: usize, limit: usize, n: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// `![alt](src)` alone on the line, give or take trailing whitespace.
+fn is_image_line(line: &[u8]) -> bool {
+    let end = line.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
+    let line = &line[..end];
+    if !line.starts_with(b"![") || !line.ends_with(b")") {
+        return false;
+    }
+    let Some(mid) = line.windows(2).position(|w| w == b"](") else { return false };
+    let alt = &line[2..mid];
+    let dest = &line[mid + 2..line.len() - 1];
+    !alt.contains(&b']') && !dest.is_empty() && !dest.contains(&b')') && !dest.contains(&b'(')
 }
 
 fn is_hr(b: &[u8], start: usize, end: usize) -> bool {
@@ -950,10 +965,21 @@ impl Projector<'_> {
             })
         });
         let after = after.or_else(|| self.table(ls, le, next));
+        let after = after.or_else(|| self.image(ls, lead, le, next));
         if after.is_some() {
             self.lists.clear();
         }
         after
+    }
+
+    /// A line holding one image and nothing else shows the picture. While it is being edited
+    /// the line projects as usual, with the picture below it.
+    fn image(&mut self, ls: usize, lead: usize, le: usize, next: usize) -> Option<usize> {
+        if !is_image_line(&self.b[lead..le]) {
+            return None;
+        }
+        self.close_quote();
+        if self.block(BlockKind::Image, ls, le) { None } else { Some(next) }
     }
 
     /// Records a block over `start..end`; returns whether it is being edited.
@@ -1975,6 +2001,25 @@ mod tests {
         assert_eq!(view(bare, &proj(bare, 0)), "a\nx\nb");
         let unclosed = "a\n```py\n# not a heading\n- nor a list";
         assert_eq!(view(unclosed, &proj(unclosed, 0)), "a\npy\n# not a heading\n- nor a list");
+    }
+
+    #[test]
+    fn lone_images_become_blocks() {
+        let src = "intro\n![cat](https://x.test/cat.png)\nafter";
+        let start = 6;
+        let end = src.find("\nafter").unwrap();
+        let shown = proj(src, 0);
+        assert_eq!(
+            shown.blocks,
+            vec![Block { key: "blk-image-0".into(), kind: BlockKind::Image, source: start..end, anchor: 5, editing: false }]
+        );
+        assert_eq!(view(src, &shown), "intro\nafter");
+        let editing = proj(src, start + 3);
+        assert!(editing.blocks[0].editing);
+        assert!(view(src, &editing).contains("cat"));
+        for inline in ["see ![cat](a.png) here", "![cat](a.png) and text", "![a](b) ![c](d)"] {
+            assert!(proj(inline, 0).blocks.is_empty(), "{inline}");
+        }
     }
 
     #[test]

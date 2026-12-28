@@ -55,7 +55,7 @@ mod desktop {
     const BODY_LIMIT: u64 = 64 * 1024 * 1024;
 
     /// ureq and tungstenite both use the process's rustls provider.
-    fn tls() {
+    pub fn tls() {
         static PROVIDER: Once = Once::new();
         // ring rather than the default aws-lc-rs, which needs a C toolchain and CMake to build.
         #[allow(deprecated)]

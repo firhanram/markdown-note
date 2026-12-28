@@ -11,6 +11,7 @@ use crate::app::{self, App, GateScreen, Mode, Overlay};
 use crate::highlight::BODY_SIZE;
 use crate::icons;
 use crate::live::{self, BlockKind, Callout, Runnable};
+use crate::pictures::Pictures;
 use crate::rules;
 use crate::runner::Status;
 use crate::slash::{self, Group};
@@ -722,7 +723,7 @@ fn editor(s: &App, cx: &mut Cx<App>, f: &Flavor) -> El {
                 continue;
             }
             let source = &s.editor.text[block.source.clone()];
-            let mut widget = widgets::block(block.kind, &block.key, source, block.editing, f);
+            let mut widget = widgets::block(block.kind, &block.key, source, block.editing, s.pictures.as_ref(), f);
             if let Some([w, _]) = field_size {
                 // Widen to match the code and callout backgrounds, which extend past the text.
                 let pad = crate::live::BLOCK_PAD_X;
@@ -887,7 +888,7 @@ fn preview(s: &App, f: &Flavor) -> El {
             .items_center()
             .child(text("Nothing to preview yet").font(UI).color(f.overlay1))
     } else {
-        read_blocks(&s.editor.text, f, &k)
+        read_blocks(&s.editor.text, s.pictures.as_ref(), f, &k)
     };
     col()
         .key("preview-scroll")
@@ -900,8 +901,12 @@ fn preview(s: &App, f: &Flavor) -> El {
 
 /// The note as Markdown, with callouts drawn by the app: the Markdown widget shows them as
 /// plain quotes. `base` maps the widget's task offsets back into the note.
-fn read_markdown(key: String, src: &str, f: &Flavor, k: &Kit, base: impl Fn(usize) -> usize + 'static) -> El {
-    Markdown::new(src.to_owned())
+fn read_markdown(key: String, src: &str, pictures: Option<&Pictures>, f: &Flavor, k: &Kit, base: impl Fn(usize) -> usize + 'static) -> El {
+    let mut md = Markdown::new(src.to_owned());
+    if let Some(p) = pictures.cloned() {
+        md = md.images(move |src| p.get(src));
+    }
+    md
         .key(key)
         .style(theme::markdown_style(f))
         .selectable(true)
@@ -912,10 +917,10 @@ fn read_markdown(key: String, src: &str, f: &Flavor, k: &Kit, base: impl Fn(usiz
         .build(k)
 }
 
-fn read_blocks(text: &str, f: &Flavor, k: &Kit) -> El {
+fn read_blocks(text: &str, pictures: Option<&Pictures>, f: &Flavor, k: &Kit) -> El {
     let callouts = live::callouts(text, f);
     if callouts.is_empty() {
-        return read_markdown("preview-md".into(), text, f, k, |at| at);
+        return read_markdown("preview-md".into(), text, pictures, f, k, |at| at);
     }
     let mut doc = col().key("preview-blocks").w_full().gap(READ_BLOCK_GAP);
     let mut parts = 0;
@@ -926,20 +931,20 @@ fn read_blocks(text: &str, f: &Flavor, k: &Kit) -> El {
         }
         let key = if parts == 0 { "preview-md".to_owned() } else { format!("preview-md-{parts}") };
         parts += 1;
-        doc.child(read_markdown(key, src, f, k, move |o| from + o))
+        doc.child(read_markdown(key, src, pictures, f, k, move |o| from + o))
     };
     let mut at = 0;
     for (i, c) in callouts.into_iter().enumerate() {
         doc = part(doc, at, c.source.start);
         at = c.source.end;
-        doc = doc.child(read_callout(i, c, f, k));
+        doc = doc.child(read_callout(i, c, pictures, f, k));
     }
     part(doc, at, text.len())
 }
 
 const READ_BLOCK_GAP: f32 = 14.0;
 
-fn read_callout(i: usize, c: Callout, f: &Flavor, k: &Kit) -> El {
+fn read_callout(i: usize, c: Callout, pictures: Option<&Pictures>, f: &Flavor, k: &Kit) -> El {
     let title = TextStyle { weight: 650.0, ..theme::markdown_style(f).body_text_style() };
     let mut card = col()
         .key(format!("preview-callout-{i}"))
@@ -954,7 +959,7 @@ fn read_callout(i: usize, c: Callout, f: &Flavor, k: &Kit) -> El {
         .child(text(format!("{} {}", c.icon, c.title)).font(title).color(c.color).wrap());
     if !c.body.trim().is_empty() {
         let body = c.body.clone();
-        card = card.child(read_markdown(format!("preview-callout-body-{i}"), &body, f, k, move |o| c.note_offset(o)));
+        card = card.child(read_markdown(format!("preview-callout-body-{i}"), &body, pictures, f, k, move |o| c.note_offset(o)));
     }
     card
 }
